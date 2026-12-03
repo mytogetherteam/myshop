@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,13 +23,15 @@ import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
 import 'package:my_shop/core/presentation/widgets/global_modal.dart';
 import 'package:my_shop/features/orders/presentation/widgets/cancel_order_dialog.dart';
 import 'package:my_shop/core/localization/app_localizations.dart';
-import 'package:my_shop/features/profile/presentation/widgets/language_selector_sheet.dart';
 import 'package:my_shop/features/coupons/coupon_display_helper.dart';
 import 'package:my_shop/core/data/services/storage_service.dart';
 import 'package:my_shop/features/profile/data/models/rider_model.dart';
 import 'package:my_shop/features/profile/data/services/rider_service.dart';
 import 'package:my_shop/features/profile/presentation/screens/rider_management_page.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:my_shop/features/printer/data/models/printer_config_model.dart';
+import 'package:my_shop/features/printer/data/services/thermal_printer_manager.dart';
+import 'package:my_shop/features/printer/data/services/printer_storage_service.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:my_shop/core/presentation/widgets/image_picker_widget.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -42,7 +45,8 @@ import 'package:my_shop/features/orders/presentation/screens/live_delivery_track
 import 'package:my_shop/features/orders/presentation/widgets/order_qr_scan_icon.dart';
 import 'package:my_shop/features/call/data/shop_call_session.dart';
 import 'package:my_shop/features/call/presentation/outgoing_call_screen.dart';
-import 'package:my_shop/features/orders/presentation/widgets/far_order_delivery_banner.dart';
+import 'package:my_shop/features/orders/presentation/widgets/order_delivery_map_card.dart';
+import 'package:my_shop/features/orders/presentation/screens/order_location_map_screen.dart';
 import 'package:my_shop/features/profile/data/services/profile_service.dart';
 
 void _showAppNotInstalledSnackbar(BuildContext context, String name) {
@@ -87,6 +91,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   _IncomingFloatingNotificationData? _activeFloatingNotification;
   bool _isUpdating = false;
   bool _isFirstLoading = true;
+  bool _isFetchingOrderDetails = false;
+  final Map<String, String> _kitchenNoteTranslations = {};
+  bool _isTranslatingKitchenNote = false;
 
   // Controllers for Confirmation Details
   final _deliveryFeeController = TextEditingController();
@@ -111,23 +118,53 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   bool _isLoadingRiders = false;
   bool _isShopVerified = false;
   bool _isDispatchingLalamove = false;
+  bool _isCancelingSchedule = false;
+  bool _scheduleRiderEnabled = false;
+  // Lalamove scheduled delivery strictly requires >= 30 minutes (up to 30 days).
+  int _selectedScheduleMinutes = 15;
+  static const List<int> _scheduleMinuteOptions = [5, 10, 15, 20, 25, 30, 45, 60];
+  bool _isAddingTip = false;
+  int _lalamoveTipAdded = 0;
+  static const int _maxLalamoveTipPerOrder = 100;
+  int get _effectiveLalamoveTip {
+    final serverTip = _currentOrder.lalamovePriorityFee.round();
+    return serverTip > _lalamoveTipAdded ? serverTip : _lalamoveTipAdded;
+  }
+  bool get _isVerifiedShop => _isShopVerified || _currentOrder.isVerified;
+
   bool get _isOrderVerifiedFlow =>
-      _isShopVerified ||
-      _currentOrder.isVerified ||
-      _currentOrder.isOmisePayment ||
-      _currentOrder.isLalamoveDelivery ||
-      (_currentOrder.trackingUrl != null &&
-          _currentOrder.trackingUrl!.trim().isNotEmpty);
+      _currentOrder.isDeliveryFulfillment &&
+      (_isVerifiedShop ||
+          _currentOrder.isLalamoveDelivery ||
+          _currentOrder.isOmisePayment ||
+          _currentOrder.isCodPayment);
   bool _isScrolled = false;
   bool _hasShownCouponModal = false;
   bool _hasShownPaymentModal = false;
   bool _isInitialOrderFetch = true;
+  BuildContext? _acceptModalSheetContext;
+
+  void _dismissAcceptModalIfOpen() {
+    final sheetCtx = _acceptModalSheetContext;
+    if (sheetCtx != null) {
+      _acceptModalSheetContext = null;
+      try {
+        if (sheetCtx.mounted && Navigator.of(sheetCtx).canPop()) {
+          Navigator.of(sheetCtx).pop();
+        }
+      } catch (e) {
+        debugPrint('Error dismissing accept modal: $e');
+      }
+    }
+  }
+
   final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
     super.initState();
     _currentOrder = widget.order;
+    _lalamoveTipAdded = _currentOrder.lalamovePriorityFee.round();
 
     // Auto-acknowledge if the order is still PENDING and opened directly
     if (_currentOrder.status == 'PENDING') {
@@ -397,34 +434,43 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     bool showLoading = true,
     String? previousStatus,
   }) async {
+    if (_isFetchingOrderDetails && !showLoading) return;
+    _isFetchingOrderDetails = true;
     if (showLoading) setState(() => _isFirstLoading = true);
-    final statusBeforeFetch = previousStatus ?? _currentOrder.status;
-    final updatedOrder = await OrderService().getOrderDetail(_currentOrder.id);
-    if (updatedOrder != null && mounted) {
-      setState(() {
-        _currentOrder = updatedOrder;
-        _selectedDriverId = updatedOrder.driverId;
-        _initControllers();
-        _isFirstLoading = false;
-      });
-      _startChatWindowTicker();
-      // Always (re)load the shop's full rider roster so the picker shows every
-      // saved rider, regardless of what the order payload carried.
-      _loadDrivers();
-
-      _maybeShowPaymentVerificationModal(
-        previousStatus: _isInitialOrderFetch ? null : statusBeforeFetch,
-      );
-      _isInitialOrderFetch = false;
-
-      if (_currentOrder.hasAppliedCoupon && !_hasShownCouponModal) {
-        _hasShownCouponModal = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _showCouponModal();
+    try {
+      final statusBeforeFetch = previousStatus ?? _currentOrder.status;
+      final updatedOrder = await OrderService().getOrderDetail(_currentOrder.id);
+      if (updatedOrder != null && mounted) {
+        if (updatedOrder.status == 'CANCELED') {
+          _dismissAcceptModalIfOpen();
+        }
+        setState(() {
+          _currentOrder = updatedOrder;
+          _selectedDriverId = updatedOrder.driverId;
+          _initControllers();
+          _isFirstLoading = false;
         });
+        _startChatWindowTicker();
+        // Always (re)load the shop's full rider roster so the picker shows every
+        // saved rider, regardless of what the order payload carried.
+        _loadDrivers();
+
+        _maybeShowPaymentVerificationModal(
+          previousStatus: _isInitialOrderFetch ? null : statusBeforeFetch,
+        );
+        _isInitialOrderFetch = false;
+
+        if (_currentOrder.hasAppliedCoupon && !_hasShownCouponModal) {
+          _hasShownCouponModal = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _showCouponModal();
+          });
+        }
+      } else if (mounted) {
+        setState(() => _isFirstLoading = false);
       }
-    } else if (mounted) {
-      setState(() => _isFirstLoading = false);
+    } finally {
+      _isFetchingOrderDetails = false;
     }
   }
 
@@ -491,31 +537,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
   void _validateFormState() {
     final fee = _deliveryFeeController.text.replaceAll(',', '');
-    final waiting = _waitingTimeMinutesController.text;
     final freeDelivery = _isFreeDeliveryLocked;
     final isVerified = _isOrderVerifiedFlow;
 
     bool isValid = false;
 
     if (_currentOrder.status == 'PENDING') {
-      if (isVerified) {
-        // Verified shop: delivery fee is automated via Lalamove. Preparation time selected on Accept.
-        isValid = true;
-      } else if (_currentOrder.isPickupFulfillment) {
-        isValid = true;
-      } else if (_deliveryOption == 'NORMAL') {
-        // Flexible Delivery: preparation time selected on Accept
-        isValid = true;
-      } else {
-        // Fast Delivery (PENDING): fee required unless FREE promo
-        isValid = freeDelivery || (fee.isNotEmpty && double.tryParse(fee) != null);
-      }
-      if (isValid &&
-          !isVerified &&
-          _parsedTransactionDiscount() >
-              _payableBeforeTransactionDiscount()) {
-        isValid = false;
-      }
+      // Fee and waiting time are selected inside the Accept Order modal bottom sheet
+      isValid = true;
     } else if (_currentOrder.status == 'AWAITING_APPROVAL') {
       isValid = true;
     } else if (_currentOrder.status == 'COOKING') {
@@ -562,6 +591,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
         debugPrint('Real-time update received for Order ${_currentOrder.id}');
 
+        final eventStatus = (event['status'] ??
+                (event['order'] is Map ? event['order']['status'] : null))
+            ?.toString()
+            .toUpperCase();
+        if (eventStatus == 'CANCELED') {
+          _dismissAcceptModalIfOpen();
+        }
+
         final previousStatus = _currentOrder.status;
 
         setState(() {
@@ -569,7 +606,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           // If the event contains a full order object, we can reconstruct it
           // for an instant status/items refresh.
           if (event['order'] != null && event['order'] is Map<String, dynamic>) {
-            _currentOrder = OrderModel.fromJson(event['order']);
+            _currentOrder = _currentOrder.mergeFromJson(event['order']);
+            if (_currentOrder.status == 'CANCELED') {
+              _dismissAcceptModalIfOpen();
+            }
             _initControllers();
           }
         });
@@ -1262,10 +1302,30 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     } else if (result is Map<String, dynamic>) {
       success = result['success'] == true;
       errorDetails = result['details'];
+      if (success && result['data'] != null) {
+        try {
+          final mergedOrder = _currentOrder.mergeFromJson(
+            Map<String, dynamic>.from(result['data'] as Map),
+          );
+          if (mergedOrder.status == 'CANCELED') {
+            _dismissAcceptModalIfOpen();
+          }
+          if (mounted) {
+            setState(() {
+              _currentOrder = mergedOrder;
+              _selectedDriverId = mergedOrder.driverId;
+              _initControllers();
+            });
+          }
+        } catch (_) {}
+      }
     }
 
     if (success) {
-      await _fetchOrderDetails();
+      await _fetchOrderDetails(showLoading: false);
+      if (_currentOrder.status == 'CANCELED') {
+        _dismissAcceptModalIfOpen();
+      }
       if (onSuccess != null) onSuccess();
     } else if (mounted) {
       AppDialog.showToast(
@@ -1284,315 +1344,982 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   Future<void> _handleShowPreparationTimeAndConfirm() async {
+    if (_currentOrder.status == 'CANCELED') return;
+
     final isVerified = _isOrderVerifiedFlow;
-    if (!isVerified && !(_formKey.currentState?.validate() ?? true)) {
-      return;
-    }
+    final isPickup = _currentOrder.isPickupFulfillment;
+    final isFreeDelivery = _isFreeDeliveryLocked;
+    final needsDeliveryFee = !isVerified && !isPickup && !isFreeDelivery;
 
     int selectedMinutes = int.tryParse(_waitingTimeMinutesController.text) ?? 20;
     if (selectedMinutes < 5) selectedMinutes = 20;
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    String selectedDeliveryOption = _deliveryOption; // 'PREPAID' or 'NORMAL'
 
-    final confirmed = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          final now = DateTime.now();
-          final readyTime = now.add(Duration(minutes: selectedMinutes));
-          final timeStr =
-              "${readyTime.hour % 12 == 0 ? 12 : readyTime.hour % 12}:${readyTime.minute.toString().padLeft(2, '0')} ${readyTime.hour >= 12 ? 'PM' : 'AM'}";
+    String initialFeeText = '';
+    if (isPickup || isFreeDelivery) {
+      initialFeeText = '0';
+    } else {
+      final currentFeeText = _deliveryFeeController.text.replaceAll(',', '').trim();
+      if (currentFeeText.isNotEmpty && double.tryParse(currentFeeText) != null) {
+        final parsed = double.tryParse(currentFeeText)!;
+        initialFeeText = parsed == parsed.roundToDouble()
+            ? parsed.toInt().toString()
+            : parsed.toString();
+      } else if (_currentOrder.deliveryFee > 0) {
+        final df = _currentOrder.deliveryFee;
+        initialFeeText = df == df.roundToDouble()
+            ? df.toInt().toString()
+            : df.toString();
+      } else {
+        // Not set yet -> keep empty so hint '0' shows and 30 is NOT prefilled
+        initialFeeText = '';
+      }
+    }
 
-          return Container(
-            padding: EdgeInsets.fromLTRB(
-              24,
-              16,
-              24,
-              MediaQuery.of(context).padding.bottom + 20,
-            ),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1E293B) : Colors.white,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.12),
-                  blurRadius: 20,
-                  offset: const Offset(0, -4),
-                ),
-              ],
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top drag handle
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: isDark ? Colors.white24 : const Color(0xFFE2E8F0),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-
-                // Header with Timer icon and title
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFF6A00).withValues(alpha: 0.12),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        PhosphorIconsFill.timer,
-                        color: Color(0xFFFF6A00),
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Preparation Time',
-                            style: GoogleFonts.poppins(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
-                            ),
-                          ),
-                          Text(
-                            'Select estimated time to cook before courier pickup',
-                            style: GoogleFonts.poppins(
-                              fontSize: 12.5,
-                              color: isDark ? Colors.white60 : const Color(0xFF64748B),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-
-                // Quick Preset Options starting from 5m!
-                Text(
-                  'Quick Select:',
-                  style: GoogleFonts.poppins(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.white70 : const Color(0xFF475569),
-                  ),
-                ),
-                const SizedBox(height: 10),
-
-                // Presets: [5m, 10m, 15m, 20m, 25m, 30m, 45m, 60m]
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [5, 10, 15, 20, 25, 30, 45, 60].map((mins) {
-                    final isSelected = selectedMinutes == mins;
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => setSheetState(() => selectedMinutes = mins),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                        decoration: BoxDecoration(
-                          gradient: isSelected ? AppColors.primaryGradient : null,
-                          color: isSelected
-                              ? null
-                              : (isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9)),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isSelected
-                                ? Colors.transparent
-                                : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-                            width: 1,
-                          ),
-                          boxShadow: isSelected
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFFED3973).withValues(alpha: 0.35),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Text(
-                          '$mins m',
-                          style: GoogleFonts.poppins(
-                            fontSize: 13.5,
-                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                            color: isSelected
-                                ? Colors.white
-                                : (isDark ? Colors.white : const Color(0xFF1E293B)),
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 18),
-
-                // Fine-tune Stepper (Starts from 5m min)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Fine-tune Time:',
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: isDark ? Colors.white70 : const Color(0xFF64748B),
-                        ),
-                      ),
-                      const Spacer(),
-                      // Minus button
-                      GestureDetector(
-                        onTap: () {
-                          if (selectedMinutes > 5) {
-                            setSheetState(() => selectedMinutes -= 5);
-                          }
-                        },
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
-                            ),
-                          ),
-                          child: const Icon(PhosphorIconsBold.minus, size: 14),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Text(
-                          '$selectedMinutes mins',
-                          style: GoogleFonts.poppins(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: isDark ? Colors.white : const Color(0xFF0F172A),
-                          ),
-                        ),
-                      ),
-                      // Plus button
-                      GestureDetector(
-                        onTap: () {
-                          if (selectedMinutes < 180) {
-                            setSheetState(() => selectedMinutes += 5);
-                          }
-                        },
-                        child: Container(
-                          width: 34,
-                          height: 34,
-                          decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
-                            ),
-                          ),
-                          child: const Icon(PhosphorIconsBold.plus, size: 14),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Estimated Ready notice
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFED3973).withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        PhosphorIconsFill.clock,
-                        size: 16,
-                        color: Color(0xFFED3973),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Estimated ready by $timeStr (in $selectedMinutes mins)',
-                          style: GoogleFonts.poppins(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: const Color(0xFFED3973),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // Confirm & Accept Order Button
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: PrimaryGradientButton(
-                    onPressed: () => Navigator.pop(sheetContext, selectedMinutes),
-                    borderRadius: 16,
-                    gradient: AppColors.primaryGradient,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(PhosphorIconsBold.check, color: Colors.white, size: 18),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Confirm & Accept Order',
-                          style: GoogleFonts.poppins(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+    final feeTextController = TextEditingController(text: initialFeeText);
+    final initialTxn = _parsedTransactionDiscount();
+    final txnDiscountController = TextEditingController(
+      text: initialTxn > 0 ? initialTxn.toInt().toString() : '',
     );
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final t = AppLocalizations.of(context);
+    final langCode = t?.locale.languageCode ?? 'en';
+
+    bool isDiscountExpanded = initialTxn > 0;
+    String? feeErrorText;
+    final shakeKey = GlobalKey<_ShakeWidgetState>();
+
+    Map<String, dynamic>? confirmed;
+    try {
+      confirmed = await showModalBottomSheet<Map<String, dynamic>>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) {
+          _acceptModalSheetContext = sheetContext;
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
+              if (_currentOrder.status == 'CANCELED') {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  _dismissAcceptModalIfOpen();
+                });
+                return const SizedBox.shrink();
+              }
+
+              final now = DateTime.now();
+              final readyTime = now.add(Duration(minutes: selectedMinutes));
+              final timeStr =
+                  "${readyTime.hour % 12 == 0 ? 12 : readyTime.hour % 12}:${readyTime.minute.toString().padLeft(2, '0')} ${readyTime.hour >= 12 ? 'PM' : 'AM'}";
+
+              // Calculate live preview
+              final itemPrice = _currentOrder.foodPrice;
+              final tax = _currentOrder.taxEnable ? _currentOrder.resolvedTaxAmount : 0.0;
+              final coupon = _currentOrder.discountAmount;
+
+              double activeDeliveryFee = 0.0;
+              if (isPickup || isFreeDelivery) {
+                activeDeliveryFee = 0.0;
+              } else if (isVerified) {
+                activeDeliveryFee = _currentOrder.deliveryFee;
+              } else if (selectedDeliveryOption == 'NORMAL') {
+                activeDeliveryFee = 0.0;
+              } else {
+                activeDeliveryFee = double.tryParse(feeTextController.text.trim()) ?? 0.0;
+              }
+
+              final rawTxn = txnDiscountController.text.replaceAll(',', '').trim();
+              final txnDiscount = double.tryParse(rawTxn) ?? 0.0;
+              final payableBeforeTxn = itemPrice + tax + activeDeliveryFee - coupon;
+              double liveTotal = payableBeforeTxn - txnDiscount;
+              if (liveTotal < 0) liveTotal = 0.0;
+              liveTotal = ((liveTotal) * 100).round() / 100;
+
+              return AnimatedPadding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+                ),
+                duration: const Duration(milliseconds: 100),
+                curve: Curves.easeOut,
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.94,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.12),
+                        blurRadius: 20,
+                        offset: const Offset(0, -4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Top Drag Handle & Header
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 14, 22, 10),
+                        child: Column(
+                          children: [
+                            Center(
+                              child: Container(
+                                width: 38,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: isDark ? Colors.white24 : const Color(0xFFE2E8F0),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primary.withValues(alpha: 0.12),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: ShaderMask(
+                                    shaderCallback: (bounds) => AppColors.primaryGradient.createShader(bounds),
+                                    child: const Icon(
+                                      PhosphorIconsFill.timer,
+                                      color: Colors.white,
+                                      size: 24,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        langCode == 'my'
+                                            ? 'အော်ဒါလက်ခံခြင်း'
+                                            : (langCode == 'th'
+                                                ? 'ยอมรับออเดอร์'
+                                                : 'Accept Order'),
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w700,
+                                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            PhosphorIconsFill.clock,
+                                            size: 14,
+                                            color: AppColors.primary,
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            langCode == 'my'
+                                                ? 'ပြီးစီးမည့်အချိန်: $timeStr (နောက် $selectedMinutes မိနစ်)'
+                                                : 'Ready by $timeStr (in $selectedMinutes mins)',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.primary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Divider(color: Theme.of(context).dividerColor.withValues(alpha: 0.35), height: 1),
+                          ],
+                        ),
+                      ),
+
+                      // Single-Screen Scrollable Content (More Spacious & Borderless with Elevation Shadows)
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(22, 6, 22, 18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              // ── 1. DELIVERY OPTION / MODE (Moved to first section, NO TITLE, ref old unverified shop style) ──
+                              if (needsDeliveryFee) ...[
+                                // Fast vs Flexible Segmented Row (NO TITLE, Clean Shadowed Cards)
+                                Row(
+                                  children: [
+                                    // Fast Delivery
+                                    Expanded(
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(14),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          setSheetState(() => selectedDeliveryOption = 'PREPAID');
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 160),
+                                          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 10),
+                                          decoration: BoxDecoration(
+                                            gradient: selectedDeliveryOption == 'PREPAID' ? AppColors.primaryGradient : null,
+                                            color: selectedDeliveryOption == 'PREPAID'
+                                                ? null
+                                                : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                                            borderRadius: BorderRadius.circular(14),
+                                            boxShadow: selectedDeliveryOption == 'PREPAID'
+                                                ? [
+                                                    BoxShadow(
+                                                      color: const Color(0xFFED3973).withValues(alpha: 0.35),
+                                                      blurRadius: 8,
+                                                      offset: const Offset(0, 3),
+                                                    ),
+                                                  ]
+                                                : [
+                                                    BoxShadow(
+                                                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                                                      blurRadius: 6,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ],
+                                          ),
+                                          child: Center(
+                                            child: Text(
+                                              'Fast Delivery',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: selectedDeliveryOption == 'PREPAID'
+                                                    ? Colors.white
+                                                    : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+
+                                    // Flexible Delivery
+                                    Expanded(
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(14),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          setSheetState(() {
+                                            selectedDeliveryOption = 'NORMAL';
+                                            feeErrorText = null;
+                                          });
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 160),
+                                          padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 10),
+                                          decoration: BoxDecoration(
+                                            gradient: selectedDeliveryOption == 'NORMAL' ? AppColors.primaryGradient : null,
+                                            color: selectedDeliveryOption == 'NORMAL'
+                                                ? null
+                                                : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                                            borderRadius: BorderRadius.circular(14),
+                                            boxShadow: selectedDeliveryOption == 'NORMAL'
+                                                ? [
+                                                    BoxShadow(
+                                                      color: const Color(0xFFED3973).withValues(alpha: 0.35),
+                                                      blurRadius: 8,
+                                                      offset: const Offset(0, 3),
+                                                    ),
+                                                  ]
+                                                : [
+                                                    BoxShadow(
+                                                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                                                      blurRadius: 6,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ],
+                                          ),
+                                          child: Center(
+                                            child: Text(
+                                              'Flexible Delivery',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: selectedDeliveryOption == 'NORMAL'
+                                                    ? Colors.white
+                                                    : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 16),
+
+                                // Delivery Fee Numeric Textbox (When Fast Delivery is active)
+                                if (selectedDeliveryOption == 'PREPAID') ...[
+                                  Text(
+                                    langCode == 'my' ? 'ပို့ဆောင်ခ သတ်မှတ်ရန် (ဘတ်):' : 'Delivery Fee (THB):',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: isDark ? Colors.white70 : const Color(0xFF475569),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _ShakeWidget(
+                                    key: shakeKey,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Container(
+                                          decoration: BoxDecoration(
+                                            color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                            borderRadius: BorderRadius.circular(14),
+                                            boxShadow: feeErrorText != null
+                                                ? [
+                                                    BoxShadow(
+                                                      color: Colors.redAccent.withValues(alpha: isDark ? 0.35 : 0.18),
+                                                      blurRadius: 8,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ]
+                                                : [
+                                                    BoxShadow(
+                                                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.04),
+                                                      blurRadius: 6,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ],
+                                          ),
+                                          child: TextFormField(
+                                            controller: feeTextController,
+                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))],
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w700,
+                                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                            ),
+                                            decoration: InputDecoration(
+                                              hintText: '0',
+                                              hintStyle: GoogleFonts.poppins(
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w500,
+                                                color: isDark ? Colors.white30 : const Color(0xFF94A3B8),
+                                              ),
+                                              prefixIcon: Padding(
+                                                padding: const EdgeInsets.only(left: 14, right: 8),
+                                                child: Text(
+                                                  '฿',
+                                                  style: GoogleFonts.poppins(
+                                                    fontSize: 17,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: feeErrorText != null
+                                                        ? Colors.redAccent
+                                                        : Theme.of(context).primaryColor,
+                                                  ),
+                                                ),
+                                              ),
+                                              prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
+                                              suffixText: 'THB',
+                                              suffixStyle: GoogleFonts.poppins(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: isDark ? Colors.white54 : const Color(0xFF64748B),
+                                              ),
+                                              filled: true,
+                                              fillColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                              border: OutlineInputBorder(
+                                                borderRadius: BorderRadius.circular(14),
+                                                borderSide: BorderSide(
+                                                  color: feeErrorText != null
+                                                      ? Colors.redAccent
+                                                      : (isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
+                                                  width: feeErrorText != null ? 1.6 : 1.2,
+                                                ),
+                                              ),
+                                              enabledBorder: OutlineInputBorder(
+                                                borderRadius: BorderRadius.circular(14),
+                                                borderSide: BorderSide(
+                                                  color: feeErrorText != null
+                                                      ? Colors.redAccent
+                                                      : (isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
+                                                  width: feeErrorText != null ? 1.6 : 1.2,
+                                                ),
+                                              ),
+                                              focusedBorder: OutlineInputBorder(
+                                                borderRadius: BorderRadius.circular(14),
+                                                borderSide: BorderSide(
+                                                  color: feeErrorText != null ? Colors.redAccent : Theme.of(context).primaryColor,
+                                                  width: 1.8,
+                                                ),
+                                              ),
+                                            ),
+                                            onChanged: (val) {
+                                              if (feeErrorText != null) {
+                                                final p = double.tryParse(val.trim().replaceAll(',', '')) ?? 0.0;
+                                                if (p > 0) {
+                                                  feeErrorText = null;
+                                                }
+                                              }
+                                              setSheetState(() {});
+                                            },
+                                          ),
+                                        ),
+                                        if (feeErrorText != null) ...[
+                                          const SizedBox(height: 6),
+                                          Padding(
+                                            padding: const EdgeInsets.only(left: 4),
+                                            child: Row(
+                                              children: [
+                                                const Icon(PhosphorIconsFill.warningCircle, color: Colors.redAccent, size: 15),
+                                                const SizedBox(width: 5),
+                                                Expanded(
+                                                  child: Text(
+                                                    feeErrorText!,
+                                                    style: GoogleFonts.poppins(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: Colors.redAccent,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                ] else ...[
+                                  // Flexible notice (Warning Yellow / Amber from Gradient Secondary Color)
+                                  Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: isDark ? const Color(0xFF2E1E05) : const Color(0xFFFFFBEB),
+                                      borderRadius: BorderRadius.circular(14),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.25 : 0.12),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Padding(
+                                          padding: EdgeInsets.only(top: 2),
+                                          child: Icon(PhosphorIconsFill.warningCircle, color: Color(0xFFD97706), size: 20),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Flexible Delivery',
+                                                style: GoogleFonts.poppins(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF92400E),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                langCode == 'my'
+                                                    ? 'ဝယ်သူ အစားအသောက်ဖိုး အရင်ရှင်းပါမည် (ပို့ခ ฿0)။ ပြင်ဆင်ချိန်မှ ပို့ခ သတ်မှတ်တောင်းပါမည်။'
+                                                    : 'Customer pays food first (฿0 fee now). You will set the real delivery fee during preparation.',
+                                                style: GoogleFonts.poppins(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: isDark ? const Color(0xFFFDE68A).withValues(alpha: 0.9) : const Color(0xFF92400E),
+                                                  height: 1.4,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                ],
+                              ] else if (isPickup) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFFFF1F2),
+                                    borderRadius: BorderRadius.circular(14),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: AppColors.primary.withValues(alpha: isDark ? 0.25 : 0.10),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      ShaderMask(
+                                        shaderCallback: (bounds) => AppColors.primaryGradient.createShader(bounds),
+                                        child: const Icon(PhosphorIconsFill.storefront, size: 20, color: Colors.white),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          langCode == 'my' ? 'ဆိုင်သို့ ကိုယ်တိုင်လာယူမည့် အော်ဒါ (ပို့ဆောင်ခ ฿0)' : 'Customer Self-Pickup Order (฿0 fee)',
+                                          style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.primary),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                              ] else if (isFreeDelivery) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? const Color(0xFF062E1E) : const Color(0xFFF0FDF4),
+                                    borderRadius: BorderRadius.circular(14),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.25 : 0.12),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(PhosphorIconsFill.tag, color: Color(0xFF10B981), size: 20),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          langCode == 'my' ? 'အခမဲ့ ပို့ဆောင်မှု ပရိုမိုးရှင်း အကျုံးဝင်ပါသည် (฿0)' : 'Free delivery promo applied by customer (฿0)',
+                                          style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: const Color(0xFF10B981)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                              ],
+
+                              // ── 2. PREPARATION TIME (5m to 30m, Shadowed Cards, No Borders) ──
+                              Text(
+                                langCode == 'my'
+                                    ? 'ပြင်ဆင်ချိန်:'
+                                    : (langCode == 'th' ? 'เวลาเตรียมออเดอร์:' : 'Preparation Time:'),
+                                style: GoogleFonts.poppins(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? Colors.white70 : const Color(0xFF475569),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+
+                              // Presets: 5m, 10m, 15m (Row 1)
+                              Row(
+                                children: [5, 10, 15].map((mins) {
+                                  final isSelected = selectedMinutes == mins;
+                                  return Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          setSheetState(() => selectedMinutes = mins);
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 160),
+                                          padding: const EdgeInsets.symmetric(vertical: 12),
+                                          decoration: BoxDecoration(
+                                            gradient: isSelected ? AppColors.primaryGradient : null,
+                                            color: isSelected
+                                                ? null
+                                                : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                                            borderRadius: BorderRadius.circular(12),
+                                            boxShadow: isSelected
+                                                ? [
+                                                    BoxShadow(
+                                                      color: const Color(0xFFED3973).withValues(alpha: 0.35),
+                                                      blurRadius: 8,
+                                                      offset: const Offset(0, 3),
+                                                    ),
+                                                  ]
+                                                : [
+                                                    BoxShadow(
+                                                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                                                      blurRadius: 6,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ],
+                                          ),
+                                          child: Center(
+                                            child: Text(
+                                              '$mins ${langCode == 'my' ? 'မိနစ်' : 'mins'}',
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 13,
+                                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                                color: isSelected
+                                                    ? Colors.white
+                                                    : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // Presets: 20m, 25m, 30m (Row 2)
+                              Row(
+                                children: [20, 25, 30].map((mins) {
+                                  final isSelected = selectedMinutes == mins;
+                                  return Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          setSheetState(() => selectedMinutes = mins);
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(milliseconds: 160),
+                                          padding: const EdgeInsets.symmetric(vertical: 12),
+                                          decoration: BoxDecoration(
+                                            gradient: isSelected ? AppColors.primaryGradient : null,
+                                            color: isSelected
+                                                ? null
+                                                : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                                            borderRadius: BorderRadius.circular(12),
+                                            boxShadow: isSelected
+                                                ? [
+                                                    BoxShadow(
+                                                      color: const Color(0xFFED3973).withValues(alpha: 0.35),
+                                                      blurRadius: 8,
+                                                      offset: const Offset(0, 3),
+                                                    ),
+                                                  ]
+                                                : [
+                                                    BoxShadow(
+                                                      color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.05),
+                                                      blurRadius: 6,
+                                                      offset: const Offset(0, 2),
+                                                    ),
+                                                  ],
+                                          ),
+                                          child: Center(
+                                            child: Text(
+                                              '$mins ${langCode == 'my' ? 'မိနစ်' : 'mins'}',
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 13,
+                                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                                                color: isSelected
+                                                    ? Colors.white
+                                                    : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                              const SizedBox(height: 20),
+                              // ── 3. OPTIONAL DISCOUNT (Collapsible) ──
+                              if (!isVerified) ...[
+                                if (!isDiscountExpanded && txnDiscountController.text.isEmpty) ...[
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => setSheetState(() => isDiscountExpanded = true),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(PhosphorIconsBold.tag, size: 14, color: Theme.of(context).primaryColor),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            langCode == 'my' ? '+ ဆိုင်မှ လျှော့စျေး ထည့်မည် (ရွေးချယ်နိုင်)' : '+ Add discount for customer (optional)',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: Theme.of(context).primaryColor,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ] else ...[
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        langCode == 'my' ? 'လျှော့စျေး (ဘတ်):' : 'Discount (THB):',
+                                        style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : const Color(0xFF475569)),
+                                      ),
+                                      InkWell(
+                                        onTap: () {
+                                          txnDiscountController.clear();
+                                          setSheetState(() => isDiscountExpanded = false);
+                                        },
+                                        child: Text(
+                                          langCode == 'my' ? 'ဖျက်မည်' : 'Remove',
+                                          style: GoogleFonts.poppins(fontSize: 11.5, color: Colors.redAccent, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.04),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: TextFormField(
+                                      controller: txnDiscountController,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))],
+                                      style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w700, color: isDark ? Colors.white : const Color(0xFF0F172A)),
+                                      decoration: InputDecoration(
+                                        hintText: 'e.g. 20',
+                                        prefixIcon: Padding(padding: const EdgeInsets.only(left: 12, right: 6), child: Text('฿', style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w700, color: Theme.of(context).primaryColor))),
+                                        prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
+                                        suffixText: 'THB',
+                                        filled: true,
+                                        fillColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: BorderSide(
+                                            color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+                                            width: 1.2,
+                                          ),
+                                        ),
+                                        enabledBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: BorderSide(
+                                            color: isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1),
+                                            width: 1.2,
+                                          ),
+                                        ),
+                                        focusedBorder: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(12),
+                                          borderSide: BorderSide(color: Theme.of(context).primaryColor, width: 1.8),
+                                        ),
+                                      ),
+                                      onChanged: (_) => setSheetState(() {}),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 16),
+                              ],
+
+                              // ── 4. ORDER TOTAL SUMMARY ROW (Elevated, Borderless Card) ──
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                                decoration: BoxDecoration(
+                                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                  borderRadius: BorderRadius.circular(16),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.06),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          langCode == 'my' ? 'အော်ဒါကျသင့်ငွေ' : 'Order Total',
+                                          style: GoogleFonts.poppins(fontSize: 12.5, fontWeight: FontWeight.w600, color: isDark ? Colors.white60 : const Color(0xFF64748B)),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          isPickup
+                                              ? (langCode == 'my' ? 'ဆိုင်လာယူ (ပို့ခ ฿0)' : 'Pickup (฿0 fee)')
+                                              : (isFreeDelivery
+                                                  ? 'Free Delivery'
+                                                  : (selectedDeliveryOption == 'NORMAL'
+                                                      ? (langCode == 'my' ? 'ဟင်းဖိုး (ပို့ခနောက်မှရှင်း)' : 'Food only (fee later)')
+                                                      : (activeDeliveryFee == 0 ? (langCode == 'my' ? 'ပို့ခ ฿0' : 'Delivery ฿0') : '+ ฿${activeDeliveryFee.toStringAsFixed(0)} delivery'))),
+                                          style: GoogleFonts.poppins(fontSize: 11, color: isDark ? Colors.white38 : const Color(0xFF94A3B8)),
+                                        ),
+                                      ],
+                                    ),
+                                    Text(
+                                      '฿ ${liveTotal.toStringAsFixed(2)}',
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 19,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      // ── 5. SINGLE-TAP CONFIRM BUTTON (More Big & Prominent) ──
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          22,
+                          8,
+                          22,
+                          MediaQuery.of(context).padding.bottom + 16,
+                        ),
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 56,
+                          child: PrimaryGradientButton(
+                            onPressed: () {
+                              if (needsDeliveryFee && selectedDeliveryOption == 'PREPAID') {
+                                final rawFee = feeTextController.text.trim().replaceAll(',', '');
+                                final feeVal = double.tryParse(rawFee) ?? 0.0;
+                                if (rawFee.isEmpty || feeVal <= 0) {
+                                  HapticFeedback.heavyImpact();
+                                  setSheetState(() {
+                                    feeErrorText = langCode == 'my'
+                                        ? 'ပို့ဆောင်ခ ထည့်သွင်းရန် လိုအပ်ပါသည် (฿0 မဖြစ်ရပါ)'
+                                        : 'Delivery fee is required (cannot be ฿0)';
+                                  });
+                                  shakeKey.currentState?.shake();
+                                  return;
+                                }
+                              }
+
+                              Navigator.pop(sheetContext, {
+                                'minutes': selectedMinutes,
+                                'deliveryOption': selectedDeliveryOption,
+                                'deliveryFee': activeDeliveryFee,
+                                'transactionDiscount': txnDiscount,
+                              });
+                            },
+                            borderRadius: 18,
+                            gradient: AppColors.primaryGradient,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(PhosphorIconsBold.check, color: Colors.white, size: 22),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    langCode == 'my'
+                                        ? 'အော်ဒါလက်ခံမည် ($selectedMinutes မိနစ် • ฿${liveTotal.toStringAsFixed(0)})'
+                                        : 'Accept Order ($selectedMinutes mins • ฿${liveTotal.toStringAsFixed(0)})',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                      letterSpacing: 0.2,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      _acceptModalSheetContext = null;
+      feeTextController.dispose();
+      txnDiscountController.dispose();
+    }
+
     if (confirmed != null && mounted) {
+      if (_currentOrder.status == 'CANCELED') return;
+      final mins = confirmed['minutes'] as int? ?? 20;
+      final fee = (confirmed['deliveryFee'] as num?)?.toDouble() ?? 0.0;
+      final opt = confirmed['deliveryOption'] as String? ?? 'PREPAID';
+      final txn = (confirmed['transactionDiscount'] as num?)?.toDouble() ?? 0.0;
       setState(() {
-        _waitingTimeMinutesController.text = confirmed.toString();
+        _waitingTimeMinutesController.text = mins.toString();
+        _deliveryOption = opt;
+        _deliveryFeeController.text = opt == 'NORMAL' ? '0' : (fee == 0 ? '0' : fee.toStringAsFixed(0));
+        _transactionDiscountController.text = txn == 0 ? '' : txn.toStringAsFixed(0);
+        _validateFormState();
       });
       await _handleConfirmOrder();
     }
   }
 
   Future<void> _handleConfirmOrder() async {
-    final isVerified = _isOrderVerifiedFlow;
-    if (!isVerified && !(_formKey.currentState?.validate() ?? true)) {
+    final isVerified = _isVerifiedShop || _isOrderVerifiedFlow;
+
+    // Only Verified Cash-on-Delivery (COD) orders skip online payment and go
+    // straight into COOKING (Preparing). Verified Omise (PromptPay / TrueMoney)
+    // orders MUST go through confirmOrder (PAYMENT_SLIP_REQUESTED) first so the
+    // customer receives the PromptPay QR / TrueMoney payment sheet before cooking.
+    // Unverified shop orders are untouched and continue through confirmOrder below.
+    if (isVerified && _currentOrder.isCodPayment) {
+      final waitingMins = int.tryParse(_waitingTimeMinutesController.text) ?? 20;
+      await _runOrderAction(
+        action: () => OrderService().prepareOrder(
+          _currentOrder.id.toString(),
+          waitingTimeMinutes: waitingMins,
+        ),
+        errorMessage: 'Failed to accept order. Please try again.',
+        onSuccess: () {
+          if (!mounted) return;
+          ThermalPrinterManager.instance.handleOrderStateAutoPrint(
+            _currentOrder,
+            AutoPrintTriggerState.onCookingStarted,
+          );
+          final msg = _safeTranslate(
+            'order_accepted_preparing',
+            'Order accepted! Preparing started.',
+          );
+          AppDialog.showToast(
+            context,
+            msg,
+            isError: false,
+          );
+        },
+      );
       return;
     }
 
@@ -1622,9 +2349,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       onSuccess: () {
         if (!mounted) return;
         final t = AppLocalizations.of(context);
+        final isDirectPayment = isVerified || _currentOrder.isOmisePayment;
         AppDialog.showToast(
           context,
-          isVerified
+          isDirectPayment
               ? (t?.translate('order_confirmed_payment_requested') ??
                   'Order confirmed! Awaiting customer direct payment.')
               : 'Order confirmed! Bill sent to customer.',
@@ -2020,20 +2748,289 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     await _runOrderAction(
       action: () => OrderService().verifyPayment(_currentOrder.id.toString()),
       errorMessage: 'Failed to verify payment. Please try again.',
+      onSuccess: () {
+        if (!mounted) return;
+        ThermalPrinterManager.instance.handleOrderStateAutoPrint(
+          _currentOrder,
+          AutoPrintTriggerState.onPaymentSuccess,
+        );
+      },
+    );
+  }
+
+  Future<int?> _showKitchenPrepScheduleBottomSheet({int initialMinutes = 20}) async {
+    int chosen = initialMinutes >= 15 ? initialMinutes : 20;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final t = AppLocalizations.of(context);
+
+    return showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) {
+          final arrivalTime = DateTime.now().add(Duration(minutes: chosen));
+          final timeStr =
+              "${arrivalTime.hour.toString().padLeft(2, '0')}:${arrivalTime.minute.toString().padLeft(2, '0')}";
+
+          return Container(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+              top: 20,
+              left: 20,
+              right: 20,
+            ),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.15),
+                  blurRadius: 20,
+                  offset: const Offset(0, -4),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).dividerColor,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF6A00).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        PhosphorIconsFill.cookingPot,
+                        color: Color(0xFFFF6A00),
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            t?.translate('kitchen_prep_schedule_title') ??
+                                'Order Preparation & Rider Schedule',
+                            style: GoogleFonts.poppins(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
+                            ),
+                          ),
+                          Text(
+                            t?.translate('kitchen_prep_schedule_subtitle') ??
+                                'Lalamove fee locked • Rider arrives when boxed',
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              color: isDark
+                                  ? const Color(0xFF94A3B8)
+                                  : const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF6A00).withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFFF6A00).withValues(alpha: 0.25),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(PhosphorIconsFill.clockAfternoon,
+                          color: Color(0xFFFF6A00), size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          chosen >= 30
+                              ? 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nLalamove Schedule Call (30+ mins) — locks delivery fee upfront.'
+                              : 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nNormal Rider Call (<30 mins) — calls regular Lalamove rider when almost ready.',
+                          style: GoogleFonts.poppins(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: const Color(0xFFFF6A00),
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  t?.translate('select_prep_time') ?? 'Select Preparation Time:',
+                  style: GoogleFonts.poppins(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).textTheme.bodyMedium?.color,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [5, 10, 15, 20, 25, 30, 45, 60].map((mins) {
+                    final isSelected = chosen == mins;
+                    final isDefault = mins == 15;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        setModalState(() {
+                          chosen = mins;
+                        });
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 10),
+                        decoration: BoxDecoration(
+                          gradient: isSelected ? AppColors.primaryGradient : null,
+                          color: isSelected
+                              ? null
+                              : (isDark
+                                  ? const Color(0xFF1E293B)
+                                  : const Color(0xFFF1F5F9)),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isSelected
+                                ? Colors.transparent
+                                : Theme.of(context).dividerColor,
+                            width: 1.2,
+                          ),
+                          boxShadow: isSelected
+                              ? [
+                                  BoxShadow(
+                                    color:
+                                        AppColors.primary.withValues(alpha: 0.3),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Text(
+                          isDefault ? '$mins mins (Default)' : '$mins mins',
+                          style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            fontWeight:
+                                isSelected ? FontWeight.w700 : FontWeight.w600,
+                            color: isSelected
+                                ? Colors.white
+                                : (isDark
+                                    ? const Color(0xFFE2E8F0)
+                                    : const Color(0xFF334155)),
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(context, null),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: Text(
+                          t?.translate('cancel') ?? 'Cancel',
+                          style: GoogleFonts.poppins(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: PrimaryGradientButton(
+                        onPressed: () => Navigator.pop(context, chosen),
+                        child: Text(
+                          t?.translate('confirm_and_cook') ??
+                              'Start Preparing & Schedule',
+                          style: GoogleFonts.poppins(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
   Future<void> _handlePrepareOrder() async {
-    final waitingMins = int.tryParse(_waitingTimeMinutesController.text);
+    int? selectedMins = int.tryParse(_waitingTimeMinutesController.text);
+
+    // If verified delivery order, confirm cooking prep time for Lalamove auto-schedule
+    if (_isOrderVerifiedFlow && _currentOrder.isDeliveryFulfillment) {
+      final confirmedMins = await _showKitchenPrepScheduleBottomSheet(
+        initialMinutes:
+            (selectedMins != null && selectedMins >= 5) ? selectedMins : 15,
+      );
+      if (confirmedMins == null) {
+        // Merchant cancelled modal
+        return;
+      }
+      selectedMins = confirmedMins;
+      _waitingTimeMinutesController.text = selectedMins.toString();
+    }
+
     await _runOrderAction(
       action: () => OrderService().prepareOrder(
         _currentOrder.id.toString(),
-        waitingTimeMinutes: waitingMins,
+        waitingTimeMinutes: selectedMins,
       ),
       errorMessage: 'Failed to prepare order. Please try again.',
       onSuccess: () {
         if (!mounted) return;
-        AppDialog.showToast(context, 'Cooking started!', isError: false);
+        ThermalPrinterManager.instance.handleOrderStateAutoPrint(
+          _currentOrder,
+          AutoPrintTriggerState.onCookingStarted,
+        );
+        AppDialog.showToast(
+          context,
+          _safeTranslate(
+            'preparing_started_rider_scheduled',
+            'Preparing started! Rider scheduled.',
+          ),
+          isError: false,
+        );
       },
     );
   }
@@ -2174,15 +3171,42 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     return false;
   }
 
-  /// Shop may cancel before customer uploads payment, OR if delivery location is invalid/broken.
+  /// Shop may cancel any active order before terminal completion (DELIVERED / PICKED_UP / CANCELED),
+  /// except verified Lalamove delivery orders once they reach READY_FOR_PICKUP or ON_THE_WAY.
   bool _isOrderCancelable(String status) {
-    if (status == 'DELIVERED' || status == 'CANCELED' || status == 'PICKED_UP') {
+    final upper = status.toUpperCase();
+    if (upper == 'DELIVERED' || upper == 'CANCELED' || upper == 'PICKED_UP') {
       return false;
     }
-    if (_isCustomerLocationInvalid) return true;
-    return status == 'PENDING' ||
-        status == 'REVISED' ||
-        status == 'PAYMENT_SLIP_REQUESTED';
+    if (_isOrderVerifiedFlow &&
+        !_currentOrder.isPickupFulfillment &&
+        (upper == 'READY_FOR_PICKUP' || upper == 'ON_THE_WAY')) {
+      return false;
+    }
+    return true;
+  }
+
+  /// True when a verified Lalamove delivery order is in READY_FOR_PICKUP or ON_THE_WAY
+  /// and should display the bottom-fixed frosted white glass summary card instead of
+  /// Cancel / Track Live Delivery action buttons.
+  bool get _showLalamoveGlassBottomCard {
+    if (!_isOrderVerifiedFlow || _currentOrder.isPickupFulfillment) {
+      return false;
+    }
+    final isInHouseDriver =
+        _currentOrder.driverId != null && !_currentOrder.isLalamoveDelivery;
+    if (isInHouseDriver) return false;
+    final upper = _currentOrder.status.toUpperCase();
+    if (upper != 'READY_FOR_PICKUP' && upper != 'ON_THE_WAY') {
+      return false;
+    }
+    final hasTracking = _currentOrder.trackingUrl != null &&
+        _currentOrder.trackingUrl!.trim().isNotEmpty;
+    final hasLalamove = _currentOrder.isLalamoveDelivery ||
+        (_currentOrder.lalamoveOrderId != null &&
+            _currentOrder.lalamoveOrderId!.trim().isNotEmpty) ||
+        hasTracking;
+    return hasLalamove;
   }
 
   void _showInvalidLocationDialog() {
@@ -2240,8 +3264,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   Future<void> _handleCancelOrder() async {
-    final hasLalamoveRider = _currentOrder.trackingUrl != null &&
-        _currentOrder.trackingUrl!.toLowerCase().contains('lalamove');
+    final hasLalamoveRider = _currentOrder.isLalamoveDelivery &&
+        (_currentOrder.status == 'READY_FOR_PICKUP' ||
+            _currentOrder.status == 'ON_THE_WAY' ||
+            (_currentOrder.trackingUrl != null &&
+                _currentOrder.trackingUrl!.trim().isNotEmpty));
 
     if (hasLalamoveRider) {
       final confirmed = await showDialog<bool>(
@@ -2262,7 +3289,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           ),
           content: const Text(
             'A Lalamove rider has already been dispatched for this order.\n\n'
-            'Canceling now will incur a ุ30 cancellation fee charged to your shop, '
+            'Canceling now will incur a ฿30 cancellation fee charged to your shop, '
             'and the customer will receive a 100% total full refund.\n\n'
             'Are you sure you want to proceed?',
             style: TextStyle(fontSize: 13, height: 1.5),
@@ -2281,7 +3308,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 ),
               ),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Confirm & Accept ุ30 Fee'),
+              child: const Text('Confirm & Accept ฿30 Fee'),
             ),
           ],
         ),
@@ -2341,7 +3368,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       ),
     );
     if (result == 'PICKED_UP' && mounted) {
-      await _fetchOrderDetails();
+      await _fetchOrderDetails(showLoading: false);
     }
   }
 
@@ -2497,6 +3524,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   String _getLocalizedStatusName(OrderModel order, BuildContext context) {
     final t = AppLocalizations.of(context);
     final status = order.status.toUpperCase();
+    if (order.isCodPayment &&
+        order.isDeliveryFulfillment &&
+        (order.isVerified || _isShopVerified)) {
+      final lang = LocalizationService.instance.localeNotifier.value.languageCode;
+      if (status == 'PENDING' || status == 'NEW') {
+        if (lang == 'my') return 'COD အော်ဒါအသစ် (ငွေသား)';
+        if (lang == 'th') return 'ออเดอร์เก็บเงินปลายทาง (COD)';
+        return 'New COD Order';
+      }
+      if (status == 'PAYMENT_SLIP_REQUESTED') {
+        if (lang == 'my') return 'COD အော်ဒါ လက်ခံပြီး';
+        if (lang == 'th') return 'รับออเดอร์ COD แล้ว';
+        return 'COD Confirmed';
+      }
+    }
     if (order.isOmisePayment && (status == 'PAYMENT_SLIP_REQUESTED' || status == 'PAYMENT')) {
       final lang = LocalizationService.instance.localeNotifier.value.languageCode;
       if (lang == 'my') return 'တိုက်ရိုက်ပေးချေမှု စောင့်ဆိုင်းနေသည်';
@@ -2512,6 +3554,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       case 'AWAITING_APPROVAL':
         return t?.translate('tab_payment') ?? 'Awaiting Approval';
       case 'PAYMENT_VERIFIED':
+        if (_isVerifiedShop || _isOrderVerifiedFlow) {
+          return t?.translate('tab_preparing') ?? 'Preparing';
+        }
         final lang = LocalizationService.instance.localeNotifier.value.languageCode;
         if (lang == 'my') return 'ငွေပေးချေမှု အတည်ပြုပြီး';
         if (lang == 'th') return 'ยืนยันการชำระเงินแล้ว';
@@ -2570,27 +3615,69 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       color: isDark ? Colors.white : const Color(0xFF1E293B),
                     ),
                   ),
-                  _currentOrder.status == 'CANCELED'
-                      ? Text(
-                          _getLocalizedStatusName(_currentOrder, context),
-                          style: GoogleFonts.poppins(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: const Color(0xFFEF4444),
-                          ),
-                        )
-                      : GradientText(
-                          _getLocalizedStatusName(_currentOrder, context),
-                          style: GoogleFonts.poppins(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
+                  (_currentOrder.status == 'PENDING' || _currentOrder.status == 'NEW')
+                      ? _OrderAcceptCountdownTimer(createdAt: _currentOrder.createdAt)
+                      : (_currentOrder.status == 'CANCELED'
+                          ? Text(
+                              _getLocalizedStatusName(_currentOrder, context),
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: const Color(0xFFEF4444),
+                              ),
+                            )
+                          : GradientText(
+                              _getLocalizedStatusName(_currentOrder, context),
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            )),
                 ],
               ),
               actions: [
+                ValueListenableBuilder<bool>(
+                  valueListenable: PrinterStorageService.instance.isFeatureEnabledNotifier,
+                  builder: (context, enabled, _) {
+                    if (!enabled) return const SizedBox.shrink();
+                    return IconButton(
+                      tooltip: 'Print Kitchen Slip',
+                      icon: const Icon(Icons.print_outlined, color: Color(0xFFEA580C)),
+                      onPressed: () async {
+                        HapticFeedback.mediumImpact();
+                        final report = await ThermalPrinterManager.instance.printOrder(_currentOrder);
+                        if (!mounted) return;
+                        if (report.totalPrinters == 0) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('No thermal printers enabled. Set up in Profile -> Thermal Printers.'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        } else if (report.isAllSuccess) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('✅ Printed slip to ${report.successfulPrinters.join(", ")}'),
+                              backgroundColor: const Color(0xFF10B981),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        } else {
+                          final failedNames = report.failedPrinters.keys.join(', ');
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('⚠️ Print result: ${report.successfulPrinters.length} succeeded, ${report.failedPrinters.length} failed ($failedNames)'),
+                              backgroundColor: const Color(0xFFD97706),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                      },
+                    );
+                  },
+                ),
                 if (_showPickupScanAction) const OrderQrScanIcon(),
-                const SizedBox(width: 8),
+                const SizedBox(width: 4),
               ],
             ),
             body: _isFirstLoading
@@ -2598,9 +3685,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 : AnimatedOpacity(
                     duration: const Duration(milliseconds: 300),
                     opacity: _isUpdating ? 0.6 : 1.0,
-                    child: _isOrderVerifiedFlow
-                        ? _buildVerifiedShopCleanOrderView()
-                        : _buildLegacyOrderView(),
+                    child: _buildVerifiedShopCleanOrderView(),
                   ),
           ),
           if (_activeFloatingNotification != null)
@@ -2735,9 +3820,12 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         );
       },
       child: StatusProgressIndicator(
-        key: ValueKey('${_currentOrder.status}_${_currentOrder.orderType}'),
+        key: ValueKey(
+          '${_currentOrder.status}_${_currentOrder.orderType}_${_currentOrder.isVerified}',
+        ),
         status: _currentOrder.status,
         isPickup: _currentOrder.isPickupFulfillment,
+        isVerifiedDelivery: false,
       ),
     );
   }
@@ -3135,7 +4223,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
 
     if (!started) {
-      if (mounted) AppDialog.showToast(context, 'Could not start the call', isError: true);
+      if (mounted) {
+        AppDialog.showToast(
+          context,
+          session.lastErrorMessage ?? 'Could not start the call',
+          isError: true,
+        );
+      }
       return;
     }
 
@@ -3228,7 +4322,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             isError: false,
           );
         }
-        await _fetchOrderDetails();
+        await _fetchOrderDetails(showLoading: false);
         if (mounted) {
           _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
         }
@@ -3242,6 +4336,99 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       if (mounted) AppDialog.showToast(context, 'Error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _isDispatchingLalamove = false);
+    }
+  }
+
+  Future<void> _handleAddLalamoveTip(int tipAmount) async {
+    final t = AppLocalizations.of(context);
+    final isBurmese = Localizations.localeOf(context).languageCode == 'my';
+    final isThai = Localizations.localeOf(context).languageCode == 'th';
+
+    final dialogTitle = isBurmese
+        ? 'Rider အပိုဆုကြေး (Tip) ထည့်မည်'
+        : isThai
+            ? 'เพิ่มทิปไรเดอร์ (เร่งหาคนขับ)'
+            : 'Boost Rider Matching (+Tip)';
+
+    final dialogMsg = isBurmese
+        ? 'Lalamove Rider ထံသို့ ฿$tipAmount အပိုဆုကြေးပေးမည် သေချာပါသလား?\n\n• မိုးရွာချိန် သို့မဟုတ် ရုံးဆင်းချိန်များတွင် Rider အမြန်ဆုံး ရရှိစေပါသည်\n• အနီးနားရှိ Rider များထံ ဦးစားပေး အချက်ပြပါသည်\n• နေ့စဉ်ရောင်းရငွေ စာရင်းရှင်းတမ်းမှ နုတ်ယူရှင်းတမ်းထုတ်ပါမည်: ฿$tipAmount'
+        : isThai
+            ? 'ต้องการเพิ่มทิป ฿$tipAmount ให้ไรเดอร์ Lalamove หรือไม่?\n\n• ช่วยให้ไรเดอร์รับงานทันทีในช่วงฝนตกหรือชั่วโมงเร่งด่วน\n• ระบบจะแจ้งเตือนงานด่วนพิเศษไปยังไรเดอร์บริเวณใกล้เคียง\n• หักออกจากยอดตัดจ่ายประจำวันของร้านค้า: ฿$tipAmount'
+            : 'Add ฿$tipAmount priority tip for Lalamove Rider?\n\n• Speeds up matching during rain, peak hours, or high demand\n• Broadcasted with high priority to nearby drivers\n• Deducted from daily merchant settlement: ฿$tipAmount';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(PhosphorIconsFill.lightning, color: Color(0xFFFF9500), size: 24),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                dialogTitle,
+                style: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          dialogMsg,
+          style: const TextStyle(fontSize: 13, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t?.translate('cancel') ?? 'Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFFF9500),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              '+ ฿$tipAmount',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _isAddingTip = true);
+    try {
+      final res = await OrderService().addDeliveryTip(
+        _currentOrder.id.toString(),
+        tipAmount,
+      );
+      if (res['success'] == true) {
+        final serverTotal = (res['totalPriorityFee'] as num?)?.round();
+        setState(() {
+          _lalamoveTipAdded = serverTotal ?? (_effectiveLalamoveTip + tipAmount);
+        });
+        if (mounted) {
+          final successMsg = isBurmese
+              ? '⚡ Rider အပိုဆုကြေး ฿$tipAmount ထည့်ပြီးပါပြီ! (High Priority Matching)'
+              : isThai
+                  ? '⚡ เพิ่มทิป ฿$tipAmount สำเร็จ! เร่งค้นหาไรเดอร์เป็นพิเศษ'
+                  : '⚡ ฿$tipAmount priority tip added! Rider matching boosted.';
+          AppDialog.showToast(context, successMsg, isError: false);
+        }
+        await _fetchOrderDetails(showLoading: false);
+      } else {
+        if (mounted) {
+          final errorMsg = res['message']?.toString() ?? 'Failed to add tip.';
+          AppDialog.showToast(context, errorMsg, isError: true);
+        }
+      }
+    } catch (e) {
+      if (mounted) AppDialog.showToast(context, 'Error: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isAddingTip = false);
     }
   }
 
@@ -3309,7 +4496,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         if (mounted) {
           AppDialog.showToast(context, 'Switched to shop driver successfully!', isError: false);
         }
-        await _fetchOrderDetails();
+        await _fetchOrderDetails(showLoading: false);
       } else {
         if (mounted) {
           final errorMsg = res['message']?.toString() ?? 'Failed to assign shop driver.';
@@ -3321,147 +4508,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     } finally {
       if (mounted) setState(() => _isUpdating = false);
     }
-  }
-
-  Future<void> _handleAcceptVerifiedOrder() async {
-    int selectedMinutes = 20;
-    final confirmed = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) => Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(PhosphorIconsFill.checkCircle, color: Color(0xFF10B981), size: 22),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Payment Verified ✓ (Auto-Paid)',
-                          style: GoogleFonts.poppins(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: const Color(0xFF10B981),
-                          ),
-                        ),
-                        Text(
-                          'Accept Order & Set Kitchen Time',
-                          style: GoogleFonts.poppins(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).textTheme.bodyLarge?.color,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'How many minutes does your kitchen need to prepare this order?',
-                style: GoogleFonts.poppins(fontSize: 13, color: Theme.of(context).textTheme.bodyMedium?.color),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [5, 10, 15, 20, 30, 45, 60].map((mins) {
-                  final isSelected = selectedMinutes == mins;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => setSheetState(() => selectedMinutes = mins),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? AppColors.primary
-                            : Theme.of(context).scaffoldBackgroundColor,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isSelected ? AppColors.primary : AppColors.outlineVariant,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Text(
-                        '$mins mins',
-                        style: GoogleFonts.poppins(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: isSelected ? Colors.white : Theme.of(context).textTheme.bodyLarge?.color,
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: ElevatedButton.icon(
-                  onPressed: () => Navigator.pop(sheetContext, selectedMinutes),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  icon: const Icon(PhosphorIconsFill.cookingPot, size: 20),
-                  label: Text(
-                    'Accept & Start Cooking ($selectedMinutes mins)',
-                    style: GoogleFonts.poppins(fontSize: 14, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (confirmed == null || !mounted) return;
-
-    await _runOrderAction(
-      action: () => OrderService().prepareOrder(
-        _currentOrder.id.toString(),
-        waitingTimeMinutes: confirmed,
-      ),
-      errorMessage: 'Failed to accept order. Please try again.',
-      onSuccess: () {
-        if (!mounted) return;
-        AppDialog.showToast(context, 'Order accepted! Cooking started ($confirmed mins).', isError: false);
-      },
-    );
   }
 
   Future<void> _openCustomerChat() async {
@@ -3614,139 +4660,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              _currentOrder.deliveryAddressTitle,
-              style: GoogleFonts.poppins(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: Theme.of(context).textTheme.bodyLarge?.color,
-              ),
-            ),
-            GestureDetector(
-              onTap: () {
-                Clipboard.setData(
-                  ClipboardData(text: _currentOrder.deliveryAddressDetail),
-                );
-                AppDialog.showToast(context, 'Address copied to clipboard');
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFF4C0519)
-                      : AppColors.errorContainer,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFF881337)
-                        : AppColors.errorLight,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    GradientWidget(
-                      child: Icon(PhosphorIconsRegular.copy, size: 14),
-                    ),
-                    SizedBox(width: 4),
-                    GradientText(
-                      'Copy',
-                      style: GoogleFonts.poppins(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        if (!_isOrderVerifiedFlow) ...[
-          FarOrderDeliveryBanner(
-            order: _currentOrder,
-            shopLatitude: _shopLatitude,
-            shopLongitude: _shopLongitude,
-          ),
-          const SizedBox(height: 8),
-        ],
-        SizedBox(height: 8),
-        Text(
-          _currentOrder.deliveryAddressDetail,
-          style: GoogleFonts.poppins(
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-            color: Theme.of(context).textTheme.bodyLarge?.color,
-            height: 1.5,
-          ),
-        ),
-        if (_currentOrder.deliveryAddress?.addressMm != null &&
-            _currentOrder.deliveryAddress!.addressMm!.trim().isNotEmpty &&
-            _currentOrder.deliveryAddress!.addressMm!.trim() !=
-                _currentOrder.deliveryAddressDetail)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              _currentOrder.deliveryAddress!.addressMm!.trim(),
-              style: GoogleFonts.poppins(
-                fontSize: 12,
-                color: AppColors.onSurfaceVariant,
-                height: 1.4,
-              ),
-            ),
-          ),
-        if (_currentOrder.deliveryAddress?.buildingName != null ||
-            _currentOrder.deliveryAddress?.floor != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              '${_currentOrder.deliveryAddress?.buildingName ?? ''} ${_currentOrder.deliveryAddress?.floor != null ? "(Floor: ${_currentOrder.deliveryAddress!.floor})" : ""}',
-              style: GoogleFonts.poppins(
-                fontSize: 11,
-                color: AppColors.onSurfaceVariant,
-              ),
-            ),
-          ),
-        if (_currentOrder.deliveryAddress?.note != null &&
-            _currentOrder.deliveryAddress!.note!.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceVariant,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.outlineVariant),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  PhosphorIconsRegular.note,
-                  size: 16,
-                  color: AppColors.onSurfaceVariant,
-                ),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _currentOrder.deliveryAddress!.note!,
-                    style: GoogleFonts.poppins(
-                      fontSize: 13,
-                      color: AppColors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
+    return OrderDeliveryMapCard(
+      order: _currentOrder,
+      shopLatitude: _shopLatitude,
+      shopLongitude: _shopLongitude,
     );
   }
 
@@ -3805,12 +4722,129 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
+  String _formatDateTimeClock(DateTime dt) {
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String _formatScheduledPickupClock(int addMinutes) {
+    return _formatDateTimeClock(DateTime.now().add(Duration(minutes: addMinutes)));
+  }
+
+  Future<void> _handleScheduleLalamove() async {
+    if (_isCustomerLocationInvalid) {
+      _showInvalidLocationDialog();
+      return;
+    }
+
+    setState(() => _isDispatchingLalamove = true);
+    try {
+      final isImmediateNormalCall = _selectedScheduleMinutes <= 5;
+      final res = await OrderService().dispatchWithProvider(
+        _currentOrder.id.toString(),
+        provider: 'LALAMOVE',
+        scheduleMinutes: isImmediateNormalCall ? null : _selectedScheduleMinutes,
+        preserveStatus: !isImmediateNormalCall,
+      );
+      if (res['success'] == true) {
+        final rawUrl = res['trackingUrl'] ??
+            (res['data'] is Map ? res['data']['trackingUrl'] : null);
+        final urlStr = rawUrl?.toString();
+        if (urlStr != null && urlStr.isNotEmpty) {
+          _deliveryTrackingUrlController.text = urlStr;
+        }
+        final mode = res['scheduledMode']?.toString() ?? '';
+        final pickupClock = _formatScheduledPickupClock(_selectedScheduleMinutes);
+        if (mounted) {
+          final isBurmese = Localizations.localeOf(context).languageCode == 'my';
+          final isThai = Localizations.localeOf(context).languageCode == 'th';
+          final toastMsg = isImmediateNormalCall
+              ? (isBurmese
+                  ? '🛵 Lalamove Normal Rider ချက်ချင်း ခေါ်ပြီးပါပြီ!'
+                  : isThai
+                      ? '🛵 เรียกไรเดอร์ Lalamove ปกติทันทีแล้ว!'
+                      : '🛵 Normal Lalamove rider requested immediately!')
+              : mode == 'LALAMOVE_NATIVE'
+              ? (isBurmese
+                  ? '🛵 Lalamove Rider ကို $pickupClock အတွက် ကြိုတင်ချိန်းပြီးပါပြီ! (Fee Locked)'
+                  : isThai
+                      ? '🛵 นัดหมายไรเดอร์ Lalamove เวลา $pickupClock เรียบร้อยแล้ว!'
+                      : '🛵 Lalamove Rider scheduled for $pickupClock! Fee locked.')
+              : (isBurmese
+                  ? '🕒 $pickupClock အတွက် Auto-Dispatch ချိန်းပြီးပါပြီ! ဟင်းပြီးခါနီး Normal Rider အလိုအလျောက် ခေါ်ပေးပါမယ်'
+                  : isThai
+                      ? '🕒 ตั้งเวลาเรียกไรเดอร์ปกติอัตโนมัติเวลา $pickupClock แล้ว!'
+                      : '🕒 Normal rider auto-dispatch set for $pickupClock (~5m before pickup).');
+          AppDialog.showToast(context, toastMsg, isError: false);
+          setState(() => _scheduleRiderEnabled = false);
+        }
+        await _fetchOrderDetails(showLoading: false);
+        if (isImmediateNormalCall && mounted) {
+          _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
+        }
+      } else {
+        if (mounted) {
+          final errorMsg =
+              res['message']?.toString() ?? 'Failed to schedule Lalamove rider.';
+          AppDialog.showToast(context, errorMsg, isError: true);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        AppDialog.showToast(context, 'Error: $e', isError: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isDispatchingLalamove = false);
+      }
+    }
+  }
+
+  Future<void> _handleCancelScheduledDispatch() async {
+    setState(() => _isCancelingSchedule = true);
+    try {
+      final res = await OrderService().cancelDelivery(_currentOrder.id.toString());
+      if (res['success'] == true) {
+        if (mounted) {
+          final isBurmese = Localizations.localeOf(context).languageCode == 'my';
+          final isThai = Localizations.localeOf(context).languageCode == 'th';
+          final msg = isBurmese
+              ? 'ကြိုတင် Rider ချိန်းထားမှုကို ပယ်ဖျက်ပြီးပါပြီ (฿0)'
+              : isThai
+                  ? 'ยกเลิกการตั้งเวลาเรียกไรเดอร์แล้ว (฿0)'
+                  : 'Scheduled rider dispatch cancelled (฿0 fee).';
+          AppDialog.showToast(context, msg, isError: false);
+        }
+        await _fetchOrderDetails(showLoading: false);
+      } else {
+        if (mounted) {
+          final errorMsg =
+              res['message']?.toString() ?? 'Failed to cancel scheduled dispatch.';
+          AppDialog.showToast(context, errorMsg, isError: true);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        AppDialog.showToast(context, 'Error: $e', isError: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isCancelingSchedule = false);
+      }
+    }
+  }
+
     Widget _buildLalamoveDispatchCard() {
-    final t = AppLocalizations.of(context);
     final trackingUrl = _currentOrder.trackingUrl;
-    final hasLalamoveUrl = trackingUrl != null &&
-        (trackingUrl.toLowerCase().contains('lalamove') ||
-         trackingUrl.toLowerCase().contains('http'));
+    final hasLalamoveUrl = _currentOrder.isLalamoveDelivery ||
+        (trackingUrl != null && trackingUrl.toLowerCase().contains('lalamove'));
+    final hasPendingQueuedSchedule = _currentOrder.hasPendingQueuedSchedule;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final langCode = Localizations.localeOf(context).languageCode;
+    final isBurmese = langCode == 'my';
+    final isThai = langCode == 'th';
 
     const primaryColor = Color(0xFFFF6A00);
 
@@ -3831,16 +4865,28 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           Row(
             children: [
               Container(
-                width: 36,
-                height: 36,
+                width: 38,
+                height: 38,
+                padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: primaryColor,
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF1E293B)
+                      : Colors.white,
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: primaryColor.withValues(alpha: 0.3),
+                    width: 1,
+                  ),
                 ),
-                child: const Icon(
-                  PhosphorIconsFill.moped,
-                  color: Colors.white,
-                  size: 20,
+                child: Image.asset(
+                  'assets/images/lalamove_icon.png',
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.high,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    PhosphorIconsFill.moped,
+                    color: primaryColor,
+                    size: 20,
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -3912,7 +4958,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Lalamove rider active & dispatched (See live tracking card above)',
+                      _currentOrder.status == 'COOKING'
+                          ? (_currentOrder.scheduledDispatchAt != null
+                              ? '🛵 Lalamove Rider Scheduled for ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)} — Fee locked!'
+                              : '🛵 Lalamove Rider Scheduled (${_currentOrder.waitingTimeMinutes > 0 ? _currentOrder.waitingTimeMinutes : 20}m prep). Fee locked!')
+                          : 'Lalamove rider active & dispatched (See live tracking card above)',
                       style: GoogleFonts.poppins(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -3923,61 +4973,400 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 ],
               ),
             ),
+            if (_currentOrder.status == 'COOKING' || _currentOrder.status == 'READY_FOR_PICKUP') ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFFFF9500).withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(PhosphorIconsFill.lightning, color: Color(0xFFFF9500), size: 18),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _effectiveLalamoveTip > 0
+                                ? '⚡ High Priority: +฿$_effectiveLalamoveTip / ฿$_maxLalamoveTipPerOrder Tip Added!'
+                                : '⚡ Rain / Peak Hours? Speed Up Matching',
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: const Color(0xFFD97706),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _effectiveLalamoveTip >= _maxLalamoveTipPerOrder
+                          ? 'Maximum ฿$_maxLalamoveTipPerOrder priority tip reached for this order (deducted from daily settlement).'
+                          : _effectiveLalamoveTip > 0
+                              ? 'Order is broadcasted with higher rider fare. Up to ฿${_maxLalamoveTipPerOrder - _effectiveLalamoveTip} more allowed (max ฿$_maxLalamoveTipPerOrder/order).'
+                              : 'Add an optional tip (max ฿$_maxLalamoveTipPerOrder/order, deducted from daily shop settlement) to speed up rider matching.',
+                      style: GoogleFonts.poppins(fontSize: 11, color: Colors.grey[700]),
+                    ),
+                    const SizedBox(height: 8),
+                    if (_isAddingTip)
+                      const Center(
+                        child: SizedBox(
+                          height: 24,
+                          width: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFFF9500)),
+                        ),
+                      )
+                    else if (_effectiveLalamoveTip < _maxLalamoveTipPerOrder)
+                      Wrap(
+                        spacing: 8,
+                        children: [20, 30, 50].map((amount) {
+                          final exceedsCap =
+                              _effectiveLalamoveTip + amount > _maxLalamoveTipPerOrder;
+                          return OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                              side: BorderSide(
+                                color: exceedsCap
+                                    ? Colors.grey.shade300
+                                    : const Color(0xFFFF9500),
+                                width: 1.2,
+                              ),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              backgroundColor: exceedsCap ? Colors.grey.shade100 : Colors.white,
+                            ),
+                            onPressed: exceedsCap ? null : () => _handleAddLalamoveTip(amount),
+                            child: Text(
+                              '+ ฿$amount',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: exceedsCap
+                                    ? Colors.grey
+                                    : const Color(0xFFD97706),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ] else if (hasPendingQueuedSchedule) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF00B14F).withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: const Color(0xFF00B14F).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(PhosphorIconsFill.clock, color: Color(0xFF00B14F), size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isBurmese
+                              ? '🕒 ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)} အတွက် Auto-Dispatch ချိန်းထားပါသည်'
+                              : isThai
+                                  ? '🕒 ตั้งเวลาเรียกไรเดอร์อัตโนมัติไว้เวลา ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)}'
+                                  : '🕒 Rider Auto-Dispatch Scheduled for ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)}',
+                          style: GoogleFonts.poppins(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF00B14F),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    isBurmese
+                        ? 'ဟင်းပြီးခါနီး ၅ မိနစ်အလိုတွင် Lalamove Rider ကို အလိုအလျောက် ခေါ်ပေးပါမည်။ ဟင်းစောပြီးသွားပါက အခုချက်ချင်း ခေါ်နိုင်ပါသည်။'
+                        : isThai
+                            ? 'ระบบจะเรียกไรเดอร์ Lalamove อัตโนมัติก่อนเวลารับประมาณ 5 นาที หากอาหารเสร็จเร็วสามารถกดเรียกทันทีได้'
+                            : 'Lalamove rider will be requested automatically ~5 mins before pickup. Food ready early? Dispatch right now.',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      color: isDark ? Colors.grey[300] : Colors.grey[700],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: PrimaryGradientButton(
+                            onPressed: (_isDispatchingLalamove || _isCancelingSchedule)
+                                ? null
+                                : _handleReadyAndFindRider,
+                            borderRadius: 10,
+                            gradient: AppColors.primaryGradient,
+                            child: Text(
+                              _isDispatchingLalamove
+                                  ? 'Requesting...'
+                                  : (isBurmese
+                                      ? 'အခု Rider ခေါ်မည် 🛵'
+                                      : isThai
+                                          ? 'เรียกไรเดอร์เลย 🛵'
+                                          : 'Find Rider Now 🛵'),
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        height: 40,
+                        child: OutlinedButton(
+                          onPressed: (_isDispatchingLalamove || _isCancelingSchedule)
+                              ? null
+                              : _handleCancelScheduledDispatch,
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(color: Colors.red.withValues(alpha: 0.5)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: _isCancelingSchedule
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : Text(
+                                  isBurmese
+                                      ? 'ပယ်ဖျက်'
+                                      : isThai
+                                          ? 'ยกเลิก'
+                                          : 'Cancel',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.red,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ] else ...[
+            // Option B Hybrid Schedule Toggle (Long prep time -> schedule rider pickup)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF1E293B).withValues(alpha: 0.7)
+                    : Colors.white.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _scheduleRiderEnabled
+                      ? primaryColor.withValues(alpha: 0.5)
+                      : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        PhosphorIconsFill.clock,
+                        size: 18,
+                        color: _scheduleRiderEnabled ? primaryColor : Colors.grey,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isBurmese
+                                  ? 'Rider ကြိုတင်ချိန်းမည် (Schedule)'
+                                  : isThai
+                                      ? 'ตั้งเวลาเรียกไรเดอร์ล่วงหน้า'
+                                      : 'Schedule Rider Pickup',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).textTheme.bodyLarge?.color,
+                              ),
+                            ),
+                            Text(
+                              isBurmese
+                                  ? 'ဟင်းချက်ချိန် ကြာမည်ဆိုပါက ပြီးမည့်အချိန်ကို ကြိုတင်ရွေးချယ်ပါ'
+                                  : isThai
+                                      ? 'อาหารใช้เวลาเตรียมนาน? เลือกเวลานัดรับล่วงหน้าได้'
+                                      : 'Long prep time? Schedule rider for when food is ready',
+                              style: GoogleFonts.poppins(
+                                fontSize: 10.5,
+                                color: isDark ? Colors.grey[400] : Colors.grey[600],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: _scheduleRiderEnabled,
+                        activeColor: primaryColor,
+                        onChanged: _isDispatchingLalamove
+                            ? null
+                            : (val) => setState(() => _scheduleRiderEnabled = val),
+                      ),
+                    ],
+                  ),
+                  if (_scheduleRiderEnabled) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _scheduleMinuteOptions.map((mins) {
+                        final selected = _selectedScheduleMinutes == mins;
+                        return ChoiceChip(
+                          label: Text(
+                            '+${mins}m',
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: selected
+                                  ? Colors.white
+                                  : (isDark ? Colors.white70 : const Color(0xFF334155)),
+                            ),
+                          ),
+                          selected: selected,
+                          selectedColor: primaryColor,
+                          backgroundColor: isDark
+                              ? const Color(0xFF0F172A)
+                              : const Color(0xFFF1F5F9),
+                          side: BorderSide(
+                            color: selected
+                                ? primaryColor
+                                : (isDark
+                                    ? const Color(0xFF334155)
+                                    : const Color(0xFFCBD5E1)),
+                          ),
+                          onSelected: _isDispatchingLalamove
+                              ? null
+                              : (_) => setState(() => _selectedScheduleMinutes = mins),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        _selectedScheduleMinutes >= 30
+                            ? (isBurmese
+                                ? '🛵 ${_formatScheduledPickupClock(_selectedScheduleMinutes)} အတွက် Lalamove Schedule Call တင်ပေးပါမည် (30+ mins — Fee ချက်ချင်း lock ဖြစ်မည်)'
+                                : isThai
+                                    ? '🛵 นัดหมายผ่าน Lalamove โดยตรงเวลา ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ นาที ล็อกค่าส่งทันที)'
+                                    : '🛵 Lalamove Schedule Call for ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ mins — fee locked immediately)')
+                            : _selectedScheduleMinutes <= 5
+                                ? (isBurmese
+                                    ? '🛵 ၅ မိနစ်အတွင်း ပြီးမည်ဖြစ်၍ Normal Rider ချက်ချင်း ခေါ်ပေးပါမည်'
+                                    : isThai
+                                        ? '🛵 เตรียมเสร็จใน 5 นาที — เรียกไรเดอร์ปกติทันที'
+                                        : '🛵 Ready in 5 mins — places Normal Rider Call immediately')
+                                : (isBurmese
+                                    ? '🕒 ${_formatScheduledPickupClock(_selectedScheduleMinutes)} အတွက် Normal Rider Call (ဟင်းပြီးခါနီး ~၅ မိနစ်အလို အလိုအလျောက် ခေါ်ပေးမည်)'
+                                    : isThai
+                                        ? '🕒 เรียกไรเดอร์ปกติอัตโนมัติสำหรับเวลา ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (~5 นาทีก่อนเวลารับ)'
+                                        : '🕒 Normal Rider Call (<30m) for ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (auto-calls ~5m before pickup)'),
+                        style: GoogleFonts.poppins(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: primaryColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
             SizedBox(
               width: double.infinity,
               height: 48,
               child: PrimaryGradientButton(
                 onPressed: _isDispatchingLalamove
                     ? null
-                    : () async {
-                        setState(() => _isDispatchingLalamove = true);
-                        try {
-                          final res = await OrderService().dispatchWithProvider(
-                            _currentOrder.id.toString(),
-                            provider: 'LALAMOVE',
-                          );
-                          if (res['success'] == true) {
-                            final rawUrl = res['trackingUrl'] ?? (res['data'] is Map ? res['data']['trackingUrl'] : null);
-                            final urlStr = rawUrl?.toString();
-                            if (urlStr != null && urlStr.isNotEmpty) {
-                              _deliveryTrackingUrlController.text = urlStr;
-                            }
-                            if (mounted) {
-                              AppDialog.showToast(
-                                context,
-                                'Lalamove rider requested! Live tracking active.',
-                                isError: false,
+                    : (_scheduleRiderEnabled
+                        ? _handleScheduleLalamove
+                        : () async {
+                            setState(() => _isDispatchingLalamove = true);
+                            try {
+                              final res = await OrderService().dispatchWithProvider(
+                                _currentOrder.id.toString(),
+                                provider: 'LALAMOVE',
                               );
+                              if (res['success'] == true) {
+                                final rawUrl = res['trackingUrl'] ?? (res['data'] is Map ? res['data']['trackingUrl'] : null);
+                                final urlStr = rawUrl?.toString();
+                                if (urlStr != null && urlStr.isNotEmpty) {
+                                  _deliveryTrackingUrlController.text = urlStr;
+                                }
+                                if (mounted) {
+                                  AppDialog.showToast(
+                                    context,
+                                    'Lalamove rider requested! Live tracking active.',
+                                    isError: false,
+                                  );
+                                }
+                                await _fetchOrderDetails(showLoading: false);
+                                if (mounted) {
+                                  _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
+                                }
+                              } else {
+                                if (mounted) {
+                                  final errorMsg = res['message']?.toString() ?? 'Failed to dispatch Lalamove.';
+                                  AppDialog.showToast(
+                                    context,
+                                    errorMsg,
+                                    isError: true,
+                                  );
+                                }
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                AppDialog.showToast(
+                                  context,
+                                  'Error: $e',
+                                  isError: true,
+                                );
+                              }
+                            } finally {
+                              if (mounted) {
+                                setState(() => _isDispatchingLalamove = false);
+                              }
                             }
-                            await _fetchOrderDetails();
-                            if (mounted) {
-                              _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
-                            }
-                          } else {
-                            if (mounted) {
-                              final errorMsg = res['message']?.toString() ?? 'Failed to dispatch Lalamove.';
-                              AppDialog.showToast(
-                                context,
-                                errorMsg,
-                                isError: true,
-                              );
-                            }
-                          }
-                        } catch (e) {
-                          if (mounted) {
-                            AppDialog.showToast(
-                              context,
-                              'Error: $e',
-                              isError: true,
-                            );
-                          }
-                        } finally {
-                          if (mounted) {
-                            setState(() => _isDispatchingLalamove = false);
-                          }
-                        }
-                      },
+                          }),
                 borderRadius: 12,
                 gradient: AppColors.primaryGradient,
                 child: Row(
@@ -3992,12 +5381,26 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                               valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                             ),
                           )
-                        : const Icon(PhosphorIconsFill.paperPlaneTilt, size: 18, color: Colors.white),
+                        : Icon(
+                            _scheduleRiderEnabled
+                                ? PhosphorIconsFill.clock
+                                : PhosphorIconsFill.paperPlaneTilt,
+                            size: 18,
+                            color: Colors.white,
+                          ),
                     const SizedBox(width: 8),
                     Text(
                       _isDispatchingLalamove
-                          ? 'Requesting Lalamove...'
-                          : 'Request Lalamove Rider 🛵',
+                          ? (_scheduleRiderEnabled
+                              ? 'Scheduling Lalamove...'
+                              : 'Requesting Lalamove...')
+                          : (_scheduleRiderEnabled
+                              ? (_selectedScheduleMinutes >= 30
+                                  ? 'Schedule Rider (${_formatScheduledPickupClock(_selectedScheduleMinutes)}) 🕒'
+                                  : _selectedScheduleMinutes <= 5
+                                      ? 'Call Normal Rider Now 🛵'
+                                      : 'Auto-Call Rider (${_formatScheduledPickupClock(_selectedScheduleMinutes)}) 🛵')
+                              : 'Request Lalamove Rider 🛵'),
                       style: GoogleFonts.poppins(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -4069,22 +5472,31 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final t = AppLocalizations.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final rider = _assignedRider;
-    final isLalamove = _currentOrder.trackingUrl != null &&
-        (_currentOrder.trackingUrl!.toLowerCase().contains('lalamove') ||
-         _currentOrder.trackingUrl!.toLowerCase().contains('http'));
+    final isLalamove = _currentOrder.isLalamoveDelivery;
+    final llmStatus = _currentOrder.lalamoveStatus?.toUpperCase();
+    final isSearchingRider = isLalamove &&
+        (llmStatus == 'ASSIGNING_DRIVER' || llmStatus == 'REJECTED');
 
-    final name = _currentOrder.riderName?.trim().isNotEmpty == true
-        ? _currentOrder.riderName!
-        : (isLalamove ? 'Lalamove Rider 🛵' : (rider?.name ?? 'Assigning Rider...'));
-    final phone = (_currentOrder.riderPhone?.trim().isNotEmpty == true)
-        ? _currentOrder.riderPhone
-        : rider?.phone;
-    final vehicleNo = (_currentOrder.deliveryCycleNo?.trim().isNotEmpty == true)
-        ? _currentOrder.deliveryCycleNo
-        : rider?.vehicleNo;
+    final name = isSearchingRider
+        ? 'Finding nearby courier...'
+        : (_currentOrder.riderName?.trim().isNotEmpty == true
+            ? _currentOrder.riderName!
+            : (isLalamove ? 'Lalamove Rider 🛵' : (rider?.name ?? 'Assigning Rider...')));
+    final phone = isSearchingRider
+        ? null
+        : ((_currentOrder.riderPhone?.trim().isNotEmpty == true)
+            ? _currentOrder.riderPhone
+            : rider?.phone);
+    final vehicleNo = isSearchingRider
+        ? null
+        : ((_currentOrder.deliveryCycleNo?.trim().isNotEmpty == true)
+            ? _currentOrder.deliveryCycleNo
+            : rider?.vehicleNo);
     final trackingUrl = _currentOrder.trackingUrl;
     final hasTrackingUrl = trackingUrl != null && trackingUrl.trim().isNotEmpty;
-    final pickupCode = _currentOrder.lastOrderNo ?? '#${_currentOrder.id}';
+    final pickupCode = _currentOrder.lastOrderNo.trim().isNotEmpty
+        ? _currentOrder.lastOrderNo
+        : '#${_currentOrder.id}';
     final proofPhotoUrl = _currentOrder.proofPhotoUrl;
 
     const brandOrange = Color(0xFFFF6A00);
@@ -4096,6 +5508,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     if (_currentOrder.status == 'DELIVERED') {
       phaseTitle = _safeTranslate('courier_delivered', 'Delivered to Customer ✓');
       phaseColor = emeraldGreen;
+    } else if (isSearchingRider) {
+      phaseTitle = _safeTranslate('finding_nearby_courier', 'Finding Nearby Courier...');
+      phaseColor = brandOrange;
     } else if (_currentOrder.status == 'ON_THE_WAY') {
       phaseTitle = _safeTranslate('courier_delivering_to_customer', 'Out for Delivery • En Route to Customer');
       phaseColor = const Color(0xFF2563EB);
@@ -4229,6 +5644,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0xFFF59E0B), width: 1),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(PhosphorIconsBold.key, size: 12, color: Color(0xFFB45309)),
+                            const SizedBox(width: 4),
+                            Text(
+                              'PIN ${_currentOrder.effectiveHandoverPin}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: const Color(0xFFB45309),
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 4),
                       InkWell(
                         onTap: () {
                           Clipboard.setData(ClipboardData(text: pickupCode));
@@ -4318,7 +5759,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                   child: Text(
                                     (vehicleNo != null && vehicleNo.trim().isNotEmpty)
                                         ? vehicleNo.trim()
-                                        : 'LALAMOVE-TH',
+                                        : (isLalamove ? 'LALAMOVE-TH' : 'SHOP RIDER'),
                                     style: GoogleFonts.poppins(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w800,
@@ -4493,7 +5934,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 ],
 
                 // ── Secondary Management Row (Re-dispatch / Switch Driver) ─
-                if (isLalamove && (_currentOrder.status == 'COOKING' || _currentOrder.status == 'ON_THE_WAY')) ...[
+                if (isLalamove &&
+                    _isOrderVerifiedFlow &&
+                    (_currentOrder.status == 'COOKING' ||
+                        _currentOrder.status == 'READY_FOR_PICKUP' ||
+                        _currentOrder.status == 'ON_THE_WAY')) ...[
                   const Divider(height: 18),
                   Row(
                     children: [
@@ -4937,7 +6382,59 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 : const Color(0xFF1E293B)),
           ),
         ),
-        if (_currentOrder.isOmisePayment) ...[
+        if (_currentOrder.isCodPayment) ...[
+          SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFFECFDF5),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: const Color(0xFFA7F3D0),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    PhosphorIconsFill.money,
+                    color: Colors.white,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Cash on Delivery (COD) အော်ဒါ',
+                        style: GoogleFonts.poppins(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: const Color(0xFF065F46),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Rider ဆိုင်သို့ ရောက်ရှိလာပါက အစားအသောက်ဖိုး ฿${((_currentOrder.isFreeDelivery ? _currentOrder.totalAmount : (_currentOrder.totalAmount - _currentOrder.deliveryFee)) > 0 ? (_currentOrder.isFreeDelivery ? _currentOrder.totalAmount : (_currentOrder.totalAmount - _currentOrder.deliveryFee)) : (_currentOrder.itemPrice + _currentOrder.taxAmount)).toStringAsFixed(0)} အား Rider ဆီမှ ငွေသားလက်ငင်း စိုက်ယူပြီးမှ အစားအသောက် ထုတ်ပေးပါ။ (Rider က Customer ဆီမှ စုစုပေါင်း ฿${_currentOrder.totalAmount.toStringAsFixed(0)} အား ပြန်လည်ကောက်ခံသွားမည် ဖြစ်ပါသည်)',
+                        style: GoogleFonts.poppins(
+                          fontSize: 11,
+                          color: const Color(0xFF047857),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (_currentOrder.isOmisePayment) ...[
           SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(16),
@@ -4970,8 +6467,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     children: [
                       Text(
                         _currentOrder.status == 'PAYMENT_SLIP_REQUESTED'
-                            ? 'Omise Direct Payment (Awaiting Customer)'
-                            : 'Omise Direct Payment (Auto-verified ✓)',
+                            ? 'Direct Payment (Awaiting Customer)'
+                            : 'Direct Payment (Auto-verified ✓)',
                         style: GoogleFonts.poppins(
                           fontWeight: FontWeight.bold,
                           fontSize: 13,
@@ -5415,9 +6912,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         case 'accept_order':
           return 'အော်ဒါလက်ခံမည်';
         case 'accept_and_start_cooking':
-          return 'အော်ဒါလက်ခံပြီး ချက်ပြုတ်မည်';
+          return 'အော်ဒါလက်ခံပြီး ပြင်ဆင်မည်';
         case 'accept_order_to_cook':
-          return 'ချက်ပြုတ်ရန် အော်ဒါလက်ခံမည်';
+          return 'ပြင်ဆင်ရန် အော်ဒါလက်ခံမည်';
         case 'items_subtotal':
           return 'အစားအသောက် စုစုပေါင်း';
         case 'delivery_fee':
@@ -5436,6 +6933,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           return 'ပို့ဆောင်သူ လက်ခံရရှိပြီ • ဆိုင်သို့ လာနေပါသည်';
         case 'courier_delivered':
           return 'ဝယ်ယူသူထံ အောင်မြင်စွာ ပို့ဆောင်ပြီးပါပြီ ✓';
+        case 'finding_nearby_courier':
+          return 'အနီးအနားရှိ Driver ကို ရှာဖွေနေသည်...';
+        case 'courier_heading_to_store':
+          return 'Driver ဆိုင်သို့ လာနေပါသည်';
+        case 'courier_has_arrived':
+          return 'Driver ဆိုင်ရှေ့ရောက်ရှိနေပါပြီ!';
+        case 'courier_en_route_customer':
+          return 'Driver ဝယ်ယူသူထံ သွားနေပါသည်';
+        case 'status_searching':
+          return 'ရှာဖွေနေဆဲ';
+        case 'status_on_the_way':
+          return 'လမ်းပေါ်တွင်';
+        case 'status_at_store':
+          return 'ဆိုင်ရောက်ပြီ';
+        case 'status_delivering':
+          return 'ပို့ဆောင်နေဆဲ';
+        case 'motorcycle_express':
+          return 'ဆိုင်ကယ် အမြန်ပို့ဆောင်မှု';
       }
     } else if (lang == 'th') {
       switch (key) {
@@ -5452,9 +6967,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         case 'accept_order':
           return 'ยอมรับออเดอร์';
         case 'accept_and_start_cooking':
-          return 'รับออเดอร์และเริ่มทำอาหาร';
+          return 'รับออเดอร์และเริ่มเตรียม';
         case 'accept_order_to_cook':
-          return 'รับออเดอร์เพื่อเริ่มทำอาหาร';
+          return 'รับออเดอร์เพื่อเริ่มเตรียม';
         case 'items_subtotal':
           return 'ยอดรวมค่าอาหาร';
         case 'delivery_fee':
@@ -5473,6 +6988,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           return 'คนขับรับงานแล้ว • กำลังเดินทางมาที่ร้าน';
         case 'courier_delivered':
           return 'จัดส่งถึงลูกค้าเรียบร้อยแล้ว ✓';
+        case 'finding_nearby_courier':
+          return 'กำลังค้นหาคนขับใกล้เคียง...';
+        case 'courier_heading_to_store':
+          return 'คนขับกำลังเดินทางมาที่ร้าน';
+        case 'courier_has_arrived':
+          return 'คนขับมาถึงร้านแล้ว!';
+        case 'courier_en_route_customer':
+          return 'คนขับกำลังเดินทางไปส่งลูกค้า';
+        case 'status_searching':
+          return 'กำลังค้นหา';
+        case 'status_on_the_way':
+          return 'กำลังมา';
+        case 'status_at_store':
+          return 'ถึงร้านแล้ว';
+        case 'status_delivering':
+          return 'กำลังจัดส่ง';
+        case 'motorcycle_express':
+          return 'มอเตอร์ไซค์ส่งด่วน';
       }
     }
     return fallback;
@@ -5486,9 +7019,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
     switch (_currentOrder.status) {
       case 'PENDING':
-        final isVerified = _isOrderVerifiedFlow;
         mainButtonText = _safeTranslate('accept_order', 'Accept Order');
-        onPressed = (_isUpdating || (!isVerified && !_isFormValid))
+        onPressed = _isUpdating
             ? null
             : _handleShowPreparationTimeAndConfirm;
         break;
@@ -5497,26 +7029,95 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         onPressed = _isUpdating ? null : _handleVerifyPayment;
         break;
       case 'PAYMENT_VERIFIED':
-        mainButtonText = (_isShopVerified || _currentOrder.isVerified)
-            ? _safeTranslate('accept_and_start_cooking', 'Accept & Start Cooking')
-            : _safeTranslate('accept_order_to_cook', 'Accept order to cook');
-        onPressed = _isUpdating ? null : _handlePrepareOrder;
+        if (_isVerifiedShop || _isOrderVerifiedFlow) {
+          if (_currentOrder.isPickupFulfillment) {
+            mainButtonText = 'Mark Ready for Pickup';
+            onPressed = _isUpdating ? null : _handleMarkReadyForPickup;
+          } else {
+            final isAlreadyScheduled = _currentOrder.isLalamoveDelivery ||
+                _currentOrder.lalamoveOrderId != null ||
+                (_currentOrder.trackingUrl != null &&
+                    _currentOrder.trackingUrl!.toLowerCase().contains('lalamove'));
+
+            mainButtonText = isAlreadyScheduled
+                ? _safeTranslate('food_ready_button', 'Food Ready (Rider Scheduled)')
+                : _safeTranslate('ready_and_find_rider', 'Ready & Find Rider');
+            onPressed = (_isUpdating || _isDispatchingLalamove)
+                ? null
+                : (isAlreadyScheduled
+                    ? _handleMarkReadyForPickup
+                    : _handleVerifiedPaymentVerifiedToReady);
+          }
+        } else {
+          mainButtonText = _safeTranslate('accept_order_to_cook', 'Accept order to prepare');
+          onPressed = _isUpdating ? null : _handlePrepareOrder;
+        }
         break;
       case 'PAYMENT_SLIP_REQUESTED':
-        mainButtonText = _currentOrder.isOmisePayment
-            ? 'Awaiting Direct Payment'
-            : 'Waiting for payment';
-        onPressed = null;
+        // Direct Payment (Omise): Waiting for customer payment only — disabled button (no skip to preparing).
+        // Only Verified COD orders (if ever in this state) may proceed directly to preparing.
+        // Unverified shop flow stays untouched (disabled "Waiting for payment").
+        if ((_isVerifiedShop || _isOrderVerifiedFlow) &&
+            _currentOrder.isCodPayment) {
+          mainButtonText = _safeTranslate(
+            'accept_and_start_cooking',
+            'Accept & Start Preparing',
+          );
+          onPressed = _isUpdating ? null : _handlePrepareOrder;
+        } else {
+          mainButtonText = (_currentOrder.isOmisePayment ||
+                  _isVerifiedShop ||
+                  _isOrderVerifiedFlow)
+              ? _safeTranslate(
+                  'awaiting_direct_payment',
+                  'Awaiting Direct Payment',
+                )
+              : 'Waiting for payment';
+          onPressed = null;
+        }
         break;
       case 'COOKING':
         if (_currentOrder.isPickupFulfillment) {
           mainButtonText = 'Mark Ready for Pickup';
           onPressed = _isUpdating ? null : _handleMarkReadyForPickup;
-        } else if (_isOrderVerifiedFlow || _currentOrder.isLalamoveDelivery) {
-          mainButtonText = _safeTranslate('ready_and_find_rider', 'Ready & Find Rider');
-          onPressed = (_isUpdating || _isDispatchingLalamove)
-              ? null
-              : _handleReadyAndFindRider;
+        } else if (_isOrderVerifiedFlow) {
+          final isAlreadyScheduled = _currentOrder.isLalamoveDelivery ||
+              _currentOrder.lalamoveOrderId != null ||
+              (_currentOrder.trackingUrl != null &&
+                  _currentOrder.trackingUrl!.toLowerCase().contains('lalamove'));
+          final hasQueuedSchedule = _currentOrder.hasPendingQueuedSchedule;
+
+          if (isAlreadyScheduled) {
+            mainButtonText = _safeTranslate(
+              'food_ready_button',
+              'Food Ready (Rider Scheduled)',
+            );
+            onPressed = (_isUpdating || _isDispatchingLalamove)
+                ? null
+                : _handleMarkReadyForPickup;
+          } else if (hasQueuedSchedule) {
+            mainButtonText = _safeTranslate(
+              'ready_and_find_rider_now',
+              'Ready & Find Rider Now',
+            );
+            onPressed = (_isUpdating || _isDispatchingLalamove)
+                ? null
+                : _handleReadyAndFindRider;
+          } else if (_scheduleRiderEnabled) {
+            final pickupClock = _formatScheduledPickupClock(_selectedScheduleMinutes);
+            mainButtonText = 'Schedule Rider ($pickupClock)';
+            onPressed = (_isUpdating || _isDispatchingLalamove)
+                ? null
+                : _handleScheduleLalamove;
+          } else {
+            mainButtonText = _safeTranslate(
+              'ready_and_find_rider',
+              'Ready & Find Rider',
+            );
+            onPressed = (_isUpdating || _isDispatchingLalamove)
+                ? null
+                : _handleReadyAndFindRider;
+          }
         } else {
           mainButtonText = 'Picked Up by Rider';
           onPressed =
@@ -5531,17 +7132,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         if (_currentOrder.isPickupFulfillment) {
           mainButtonText = 'Verify Pickup';
           onPressed = _isUpdating ? null : _openPickupCompleteScreen;
-        } else if (_isOrderVerifiedFlow || _currentOrder.isLalamoveDelivery) {
-          final hasTracking = _currentOrder.trackingUrl != null &&
-              _currentOrder.trackingUrl!.trim().isNotEmpty;
-          mainButtonText = hasTracking
-              ? _safeTranslate('track_live_delivery', 'Track Live Delivery 📍')
-              : _safeTranslate('request_rider', 'Request Rider');
+        } else if (_isOrderVerifiedFlow) {
+          if (_showLalamoveGlassBottomCard) {
+            return const SizedBox.shrink();
+          }
+          mainButtonText = _safeTranslate('request_rider', 'Request Rider');
           onPressed = (_isUpdating || _isDispatchingLalamove)
               ? null
-              : (hasTracking
-                  ? () => _openTrackingUrl(_currentOrder.trackingUrl)
-                  : _dispatchLalamove);
+              : _dispatchLalamove;
         } else {
           mainButtonText = 'Picked Up by Rider';
           onPressed = (_isUpdating ||
@@ -5552,7 +7150,12 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         }
         break;
       case 'ON_THE_WAY':
-        if (_isOrderVerifiedFlow || _currentOrder.isLalamoveDelivery) {
+        final isInHouseDriver =
+            _currentOrder.driverId != null && !_currentOrder.isLalamoveDelivery;
+        if (!isInHouseDriver && _isOrderVerifiedFlow) {
+          if (_showLalamoveGlassBottomCard) {
+            return const SizedBox.shrink();
+          }
           return _buildLalamoveInTransitBottomBar();
         }
         mainButtonText = 'Delivered';
@@ -5626,7 +7229,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 SizedBox(width: 10),
               ],
               if (_currentOrder.status == 'AWAITING_APPROVAL' &&
-                  !_currentOrder.isOmisePayment) ...[
+                  !_currentOrder.isOmisePayment &&
+                  !_currentOrder.isCodPayment) ...[
                 Expanded(
                   child: PrimaryGradientButton(
                     onPressed: _isUpdating ? null : _handleRequestSlip,
@@ -5702,67 +7306,365 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     );
   }
 
-  Widget _buildLalamoveInTransitBottomBar() {
+  Widget _buildLalamoveGlassBottomCard() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final llmStatus = _currentOrder.lalamoveStatus?.toUpperCase() ?? '';
+    final orderStatus = _currentOrder.status.toUpperCase();
+    final rawDriverName = (_currentOrder.riderName ?? '').trim();
+    final driverPhone = (_currentOrder.riderPhone ?? '').trim();
+    final vehiclePlate = (_currentOrder.vehicleNo ?? '').trim();
+
+    final isSearchingState = llmStatus == 'ASSIGNING_DRIVER' ||
+        llmStatus == 'REJECTED' ||
+        llmStatus == 'CANCELLED' ||
+        llmStatus == 'CANCELED' ||
+        llmStatus == 'EXPIRED';
+    final hasDriver = rawDriverName.isNotEmpty &&
+        rawDriverName != 'Assigning Rider...' &&
+        !isSearchingState;
+
+    String headline;
+    String statusBadge;
+    if (orderStatus == 'ON_THE_WAY' || llmStatus == 'PICKED_UP') {
+      headline = _safeTranslate(
+        'courier_en_route_customer',
+        'Driver is en route to customer',
+      );
+      statusBadge = _safeTranslate('status_delivering', 'Delivering');
+    } else if (llmStatus == 'ARRIVED_AT_STORE' || llmStatus == 'ARRIVED') {
+      headline = _safeTranslate(
+        'courier_has_arrived',
+        'Driver has arrived!',
+      );
+      statusBadge = _safeTranslate('status_at_store', 'At Store');
+    } else if (hasDriver ||
+        llmStatus == 'ON_GOING' ||
+        llmStatus == 'ASSIGNED' ||
+        llmStatus == 'ACCEPTED') {
+      headline = _safeTranslate(
+        'courier_heading_to_store',
+        'Driver is heading to store',
+      );
+      statusBadge = _safeTranslate('status_on_the_way', 'On The Way');
+    } else {
+      headline = _safeTranslate(
+        'finding_nearby_courier',
+        'Finding nearby driver...',
+      );
+      statusBadge = _safeTranslate('status_searching', 'Searching');
+    }
+
+    final cleanDriverName = rawDriverName.replaceAll('🛵', '').trim();
+    final showCallButton =
+        hasDriver && driverPhone.isNotEmpty && driverPhone != '-';
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        border: Border(
-          top: BorderSide(color: Colors.black.withValues(alpha: 0.05)),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(PhosphorIconsFill.moped, size: 16, color: Color(0xFFFF6A00)),
-              const SizedBox(width: 6),
-              Text(
-                _safeTranslate(
-                  'courier_delivering_auto_completes',
-                  'Courier is delivering to customer (Auto-completes)',
-                ),
-                style: GoogleFonts.poppins(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                ),
-              ),
-            ],
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.10),
+            blurRadius: 24,
+            offset: const Offset(0, 8),
           ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: PrimaryGradientButton(
-              onPressed: () => _openTrackingUrl(_currentOrder.trackingUrl),
-              borderRadius: 14,
-              gradient: const LinearGradient(
-                colors: [Color(0xFFFF6A00), Color(0xFFFF8A00)],
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(PhosphorIconsFill.navigationArrow, color: Colors.white, size: 18),
-                  const SizedBox(width: 8),
-                  Text(
-                    _safeTranslate('track_live_delivery', 'Track Live Delivery'),
-                    style: GoogleFonts.poppins(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          BoxShadow(
+            color: const Color(0xFFED3973).withValues(alpha: isDark ? 0.12 : 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Material(
+            color: isDark
+                ? const Color(0xFF1E293B).withValues(alpha: 0.80)
+                : Colors.white.withValues(alpha: 0.80),
+            child: InkWell(
+              onTap: () => _openTrackingUrl(_currentOrder.trackingUrl),
+              borderRadius: BorderRadius.circular(22),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.16)
+                        : Colors.white.withValues(alpha: 0.95),
+                    width: 1.4,
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        // Left Lalamove Icon Circle with Live Primary Dot
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF0F172A).withValues(alpha: 0.85)
+                                    : Colors.white.withValues(alpha: 0.95),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.primary.withValues(alpha: 0.22),
+                                  width: 1.2,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.06),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                              ),
+                              child: Image.asset(
+                                'assets/images/lalamove_icon.png',
+                                fit: BoxFit.contain,
+                                filterQuality: FilterQuality.high,
+                                errorBuilder: (_, __, ___) => const Icon(
+                                  PhosphorIconsFill.moped,
+                                  color: Color(0xFFFF671D),
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                width: 11,
+                                height: 11,
+                                decoration: BoxDecoration(
+                                  gradient: AppColors.primaryGradient,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(width: 12),
+
+                        // Middle Live Rider Status + Driver Info
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                headline,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              if (hasDriver)
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        cleanDriverName,
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: isDark
+                                              ? Colors.white70
+                                              : const Color(0xFF475569),
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (vehiclePlate.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? Colors.white.withValues(alpha: 0.10)
+                                              : const Color(0xFFF1F5F9),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          vehiclePlate,
+                                          style: GoogleFonts.poppins(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : const Color(0xFF475569),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                )
+                              else
+                                Text(
+                                  '${_safeTranslate('motorcycle_express', 'Motorcycle Express')} • ฿${_currentOrder.deliveryFee.toStringAsFixed(0)}',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : const Color(0xFF64748B),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+
+                        // Quick Call Driver Circle (when driver assigned)
+                        if (showCallButton) ...[
+                          GestureDetector(
+                            onTap: () => _callRider(driverPhone),
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                gradient: AppColors.primaryGradient,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(0xFFED3973).withValues(alpha: 0.28),
+                                    blurRadius: 8,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                              ),
+                              child: const Center(
+                                child: Icon(
+                                  PhosphorIconsFill.phoneCall,
+                                  color: Colors.white,
+                                  size: 16,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+
+                        // Open Live Map Chevron Circle
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: isDark ? 0.18 : 0.10),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(
+                            child: ShaderMask(
+                              blendMode: BlendMode.srcIn,
+                              shaderCallback: (bounds) =>
+                                  AppColors.primaryGradient.createShader(
+                                Rect.fromLTWH(0, 0, bounds.width, bounds.height),
+                              ),
+                              child: const Icon(
+                                PhosphorIconsBold.caretRight,
+                                color: Colors.white,
+                                size: 16,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      child: Divider(
+                        height: 1,
+                        thickness: 0.7,
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.10)
+                            : Colors.black.withValues(alpha: 0.06),
+                      ),
+                    ),
+                    Row(
+                      children: [
+                        Text(
+                          'Powered by',
+                          style: GoogleFonts.poppins(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Image.asset(
+                          'assets/images/lalamove_logo.png',
+                          height: 15,
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.high,
+                          errorBuilder: (_, __, ___) => Text(
+                            'Lalamove',
+                            style: GoogleFonts.poppins(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFFFF671D),
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: AppColors.primaryGradient,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            statusBadge,
+                            style: GoogleFonts.poppins(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLalamoveInTransitBottomBar() {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        MediaQuery.paddingOf(context).bottom + 12,
+      ),
+      child: _buildLalamoveGlassBottomCard(),
     );
   }
 
@@ -6029,14 +7931,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   Container(
                     width: 40,
                     height: 40,
+                    padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
-                      color: primaryOrange,
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
                       borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: primaryOrange.withValues(alpha: 0.3),
+                        width: 1,
+                      ),
                     ),
-                    child: const Icon(
-                      PhosphorIconsFill.moped,
-                      color: Colors.white,
-                      size: 22,
+                    child: Image.asset(
+                      'assets/images/lalamove_icon.png',
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.high,
+                      errorBuilder: (_, __, ___) => const Icon(
+                        PhosphorIconsFill.moped,
+                        color: primaryOrange,
+                        size: 22,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -6083,7 +7995,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                           ],
                         ),
                         Text(
-                          'On-demand rider dispatch • Omise Direct Payment',
+                          _currentOrder.isCodPayment
+                              ? 'On-demand rider dispatch • Cash on Delivery (COD)'
+                              : 'On-demand rider dispatch • Direct Payment',
                           style: GoogleFonts.poppins(
                             fontSize: 11,
                             color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
@@ -6181,7 +8095,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         Wrap(
           spacing: 10,
           runSpacing: 10,
-          children: [5, 10, 15, 20, 30, 45, 60].map((mins) {
+          children: [5, 10, 15, 20, 25, 30, 45, 60].map((mins) {
             final currentVal = int.tryParse(_waitingTimeMinutesController.text) ?? 20;
             final isSelected = currentVal == mins;
             return InkWell(
@@ -6334,7 +8248,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Digital checkout amount locked. Direct payment via Omise PromptPay / TrueMoney.',
+                      _currentOrder.isCodPayment
+                          ? 'Cash on Delivery (COD): Lalamove rider pays food cash at counter and collects cash from customer.'
+                          : 'Digital checkout amount locked. Direct payment via PromptPay / TrueMoney.',
                       style: GoogleFonts.poppins(
                         fontSize: 11,
                         color: const Color(0xFF10B981),
@@ -6652,7 +8568,7 @@ Widget _buildConfirmationForm() {
                 ),
                 SizedBox(height: 12),
               ],
-              if (_isShopVerified || _currentOrder.isVerified) ...[
+              if (_isOrderVerifiedFlow) ...[
                 _buildLalamoveDispatchCard(),
               ],
               if (_deliveryTrackingUrlController.text.trim().isEmpty ||
@@ -6702,7 +8618,8 @@ Widget _buildConfirmationForm() {
                   ),
                 ),
               ),
-            ] else if (_currentOrder.status == 'READY_FOR_PICKUP') ...[
+            ] else if (_currentOrder.status == 'READY_FOR_PICKUP' &&
+                _currentOrder.isPickupFulfillment) ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(16),
@@ -7205,6 +9122,7 @@ Widget _buildConfirmationForm() {
   // ─────────────────────────────────────────────────────────────
   //  LEGACY VIEW (PRESERVED 100% FOR UNVERIFIED / MANUAL SHOPS)
   // ─────────────────────────────────────────────────────────────
+  // ignore: unused_element
   Widget _buildLegacyOrderView() {
     return Column(
                   children: [
@@ -7280,8 +9198,7 @@ Widget _buildConfirmationForm() {
                                 SizedBox(height: 16),
 
                                 // Confirmation Form (Full Width - it has its own internal padding)
-                                if (_currentOrder.status == 'PENDING' ||
-                                    _currentOrder.status == 'COOKING' ||
+                                if (_currentOrder.status == 'COOKING' ||
                                     _currentOrder.status ==
                                         'READY_FOR_PICKUP') ...[
                                   _buildConfirmationForm(),
@@ -7300,8 +9217,9 @@ Widget _buildConfirmationForm() {
                                 // Delivered. The image is shown to the customer as proof
                                 // the food was successfully delivered.
                                 if (_currentOrder.status == 'ON_THE_WAY' &&
-                                      !_isOrderVerifiedFlow &&
-                                      !_currentOrder.isLalamoveDelivery) ...[
+                                    (!_isOrderVerifiedFlow ||
+                                        (_currentOrder.driverId != null &&
+                                            !_currentOrder.isLalamoveDelivery))) ...[
                                   _buildDeliveryProofSection(),
                                   SizedBox(height: 8),
                                 ],
@@ -7391,56 +9309,149 @@ Widget _buildConfirmationForm() {
   }
 
   // ─────────────────────────────────────────────────────────────
-  //  CLEAN, FOOD-FIRST ORDER DETAIL VIEW FOR VERIFIED SHOPS
+  //  CLEAN, FOOD-FIRST UNIFIED ORDER DETAIL VIEW (FOR ALL SHOPS)
   // ─────────────────────────────────────────────────────────────
   Widget _buildVerifiedShopCleanOrderView() {
+    final fulfillmentWidget = _buildOrderFulfillmentSection();
+    final bool hasFulfillment = fulfillmentWidget is! SizedBox ||
+        (fulfillmentWidget.width != null && fulfillmentWidget.width != 0);
+    final bool showGlassCard = _showLalamoveGlassBottomCard;
+
+    final scrollContent = SingleChildScrollView(
+      controller: _scrollController,
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Sleek Order Header (Order ID, Status Badge & Attached 5-Stage Stepper)
+          _buildVerifiedOrderHeaderCard(),
+          if (_isCustomerLocationInvalid && _currentOrder.status != 'CANCELED') ...[
+            _buildInvalidLocationWarningBanner(),
+          ],
+          _buildSectionDivider(),
+
+          // 2. HERO: ORDER ITEMS (Focus #1 for the kitchen/cook!)
+          _buildVerifiedOrderItemsSection(),
+          if (_currentOrder.modifications.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: _buildModificationsSection(),
+            ),
+          ],
+          _buildSectionDivider(),
+
+          // 3. Customer instructions / Kitchen notes (if any)
+          if (_currentOrder.deliveryAddress?.note != null &&
+              _currentOrder.deliveryAddress!.note!.trim().isNotEmpty) ...[
+            _buildCustomerNoteCard(),
+            _buildSectionDivider(),
+          ],
+
+          // 4. Customer Contact & Delivery Destination (Interactive Map & Address)
+          _buildVerifiedCustomerAndDeliveryCard(),
+          _buildSectionDivider(),
+
+          // 5. Fulfillment & Action Card (shown when relevant)
+          if (hasFulfillment) ...[
+            fulfillmentWidget,
+            _buildSectionDivider(),
+          ],
+
+          // 6. Payment & Order Breakdown
+          _buildVerifiedPaymentSummaryCard(),
+
+          // 7. Cancel Reason (if canceled)
+          if (_currentOrder.status == 'CANCELED') ...[
+            _buildSectionDivider(),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: _buildCancelReasonBox(),
+            ),
+          ],
+
+          SizedBox(
+            height: showGlassCard
+                ? MediaQuery.paddingOf(context).bottom + 150
+                : 24,
+          ),
+        ],
+      ),
+    );
+
+    if (showGlassCard) {
+      return Stack(
+        children: [
+          Positioned.fill(child: scrollContent),
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: MediaQuery.paddingOf(context).bottom + 12,
+            child: _buildLalamoveGlassBottomCard(),
+          ),
+        ],
+      );
+    }
+
     return Column(
       children: [
-        Expanded(
-          child: SingleChildScrollView(
-            controller: _scrollController,
-            padding: EdgeInsets.zero,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 1. Sleek Order Header (Order ID, Status Badge & Attached 5-Stage Stepper)
-                _buildVerifiedOrderHeaderCard(),
-                if (_isCustomerLocationInvalid) ...[
-                  _buildInvalidLocationWarningBanner(),
-                ],
-                _buildSectionDivider(),
-
-                // 2. HERO: ORDER ITEMS (Focus #1 for the kitchen/cook!)
-                _buildVerifiedOrderItemsSection(),
-                _buildSectionDivider(),
-
-                // 3. Customer instructions / Kitchen notes (if any)
-                if (_currentOrder.deliveryAddress?.note != null &&
-                    _currentOrder.deliveryAddress!.note!.trim().isNotEmpty) ...[
-                  _buildCustomerNoteCard(),
-                  _buildSectionDivider(),
-                ],
-
-                // 4. Kitchen Prep & Delivery Action Card (shown when COOKING or beyond)
-                if (_currentOrder.status.toUpperCase() != 'PENDING') ...[
-                  _buildVerifiedFulfillmentCard(),
-                  _buildSectionDivider(),
-                ],
-
-                // 5. Payment & Order Breakdown
-                _buildVerifiedPaymentSummaryCard(),
-                _buildSectionDivider(),
-
-                // 6. Customer & Destination Info
-                _buildVerifiedCustomerAndDeliveryCard(),
-                const SizedBox(height: 24),
-              ],
-            ),
-          ),
-        ),
+        Expanded(child: scrollContent),
         _buildBottomActionButtons(),
       ],
     );
+  }
+
+  Widget _buildOrderFulfillmentSection() {
+    if (_currentOrder.status == 'CANCELED') {
+      return const SizedBox.shrink();
+    }
+    if (!_isOrderVerifiedFlow) {
+      if (_currentOrder.status == 'COOKING' ||
+          _currentOrder.status == 'READY_FOR_PICKUP') {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildConfirmationForm(),
+            if (_currentOrder.status == 'COOKING' &&
+                _currentOrder.isDeliveryFulfillment) ...[
+              _buildWaitingTimeUpdate(),
+            ],
+          ],
+        );
+      }
+      if (_currentOrder.status == 'AWAITING_APPROVAL') {
+        final cardBg = Theme.of(context).cardColor;
+        return Container(
+          width: double.infinity,
+          color: cardBg,
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+          child: _buildPaymentSlipSection(),
+        );
+      }
+      if (_currentOrder.status == 'ON_THE_WAY') {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_showAssignedRider)
+              Container(
+                width: double.infinity,
+                color: Theme.of(context).cardColor,
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                child: _buildRiderSection(),
+              ),
+            _buildDeliveryProofSection(),
+          ],
+        );
+      }
+      if (_currentOrder.status == 'DELIVERED') {
+        return _buildVerifiedFulfillmentCard();
+      }
+      return const SizedBox.shrink();
+    } else {
+      if (_currentOrder.status.toUpperCase() != 'PENDING') {
+        return _buildVerifiedFulfillmentCard();
+      }
+      return const SizedBox.shrink();
+    }
   }
 
   Widget _buildSectionDivider() {
@@ -7458,6 +9469,18 @@ Widget _buildConfirmationForm() {
       return parts.isNotEmpty ? parts.last : raw;
     }
     return raw;
+  }
+
+  Future<void> _handleVerifiedPaymentVerifiedToReady() async {
+    if (_currentOrder.status == 'PAYMENT_VERIFIED') {
+      try {
+        await OrderService().prepareOrder(
+          _currentOrder.id.toString(),
+          waitingTimeMinutes: 20,
+        );
+      } catch (_) {}
+    }
+    await _handleReadyAndFindRider();
   }
 
   Future<void> _handleReadyAndFindRider() async {
@@ -7508,10 +9531,10 @@ Widget _buildConfirmationForm() {
       }
 
       // 3. Refresh order details
-      await _fetchOrderDetails();
+      await _fetchOrderDetails(showLoading: false);
 
-      // 4. Directly navigate to map screen
-      if (mounted) {
+      // 4. Directly navigate to map screen only when dispatch succeeded
+      if (res['success'] == true && mounted) {
         _openTrackingUrl(_currentOrder.trackingUrl ?? trackingUrl);
       }
     } catch (e) {
@@ -7528,61 +9551,51 @@ Widget _buildConfirmationForm() {
     }
   }
 
-  Future<void> _handleMarkFoodReadyForPickup() async {
-    await _runOrderAction(
-      action: () => OrderService().markReadyForPickup(
-        _currentOrder.id.toString(),
-      ),
-      errorMessage: 'Failed to mark order ready for pickup.',
-      onSuccess: () {
-        if (!mounted) return;
-        AppDialog.showToast(
-          context,
-          'Food is packed & ready for courier pickup 📦',
-          isError: false,
-        );
-      },
-    );
-  }
-
   Widget _buildVerifiedOrderHeaderCard() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
+    final t = AppLocalizations.of(context);
+    final langCode = t?.locale.languageCode ?? 'en';
 
     String statusLabel = 'New Order';
     Color statusColor = const Color(0xFFFF6A00);
     switch (_currentOrder.status) {
       case 'PENDING':
-        statusLabel = 'New Order';
+        statusLabel = langCode == 'my' ? 'အော်ဒါအသစ်' : 'New Order';
         statusColor = const Color(0xFFFF6A00);
         break;
       case 'PAYMENT_PENDING':
       case 'PAYMENT_SLIP_REQUESTED':
-        statusLabel = 'Awaiting Payment';
+        statusLabel = langCode == 'my' ? 'ငွေလွှဲစောင့်ဆိုင်းဆဲ' : 'Awaiting Payment';
         statusColor = const Color(0xFFF59E0B);
         break;
       case 'PAYMENT_VERIFIED':
-        statusLabel = 'Ready to Cook';
-        statusColor = const Color(0xFF10B981);
+        if (_isVerifiedShop || _isOrderVerifiedFlow) {
+          statusLabel = t?.translate('tab_preparing') ?? 'Preparing';
+          statusColor = const Color(0xFFFF6A00);
+        } else {
+          statusLabel = _safeTranslate('ready_to_prepare', 'Ready to Prepare');
+          statusColor = const Color(0xFF10B981);
+        }
         break;
       case 'COOKING':
-        statusLabel = 'Preparing Food';
+        statusLabel = t?.translate('tab_preparing') ?? 'Preparing';
         statusColor = const Color(0xFFFF6A00);
         break;
       case 'READY_FOR_PICKUP':
-        statusLabel = 'Ready for Pickup';
+        statusLabel = langCode == 'my' ? 'ပို့ဆောင်ရန် အဆင်သင့်' : 'Ready for Pickup';
         statusColor = const Color(0xFF10B981);
         break;
       case 'ON_THE_WAY':
-        statusLabel = 'Out for Delivery';
+        statusLabel = langCode == 'my' ? 'ပို့ဆောင်နေသည်' : 'Out for Delivery';
         statusColor = const Color(0xFFED3973);
         break;
       case 'DELIVERED':
-        statusLabel = 'Delivered ✓';
+        statusLabel = langCode == 'my' ? 'ပို့ဆောင်ပြီး ✓' : 'Delivered ✓';
         statusColor = const Color(0xFF10B981);
         break;
       case 'CANCELED':
-        statusLabel = 'Cancelled';
+        statusLabel = langCode == 'my' ? 'ပယ်ဖျက်ပြီး' : 'Cancelled';
         statusColor = const Color(0xFFEF4444);
         break;
     }
@@ -7695,14 +9708,78 @@ Widget _buildConfirmationForm() {
               ),
             ],
           ),
-          const SizedBox(height: 14),
-
-          // 5-Stage Stepper: unverified shop progress bar style with live animation!
-          StatusProgressIndicator(
-            key: ValueKey('${_currentOrder.status}_verified_stepper'),
-            status: _currentOrder.status,
-            isVerifiedDelivery: true,
-          ),
+          if (_currentOrder.status == 'CANCELED') ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEF4444).withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFFEF4444).withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      PhosphorIconsFill.xCircle,
+                      color: Color(0xFFEF4444),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          langCode == 'my'
+                              ? 'ဤအော်ဒါကို ပယ်ဖျက်ပြီးပါပြီ'
+                              : 'This order has been cancelled',
+                          style: GoogleFonts.poppins(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFFEF4444),
+                          ),
+                        ),
+                        if (_currentOrder.cancelReason != null &&
+                            _currentOrder.cancelReason!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            langCode == 'my'
+                                ? 'အကြောင်းပြချက်: ${_currentOrder.cancelReason}'
+                                : 'Reason: ${_currentOrder.cancelReason}',
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              color: isDark
+                                  ? const Color(0xFFFCA5A5)
+                                  : const Color(0xFF991B1B),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 14),
+            // 5-Stage Stepper: unified progress bar style with live animation!
+            StatusProgressIndicator(
+              key: ValueKey('${_currentOrder.status}_stepper_${_isOrderVerifiedFlow}'),
+              status: _currentOrder.status,
+              isPickup: _currentOrder.isPickupFulfillment,
+              isVerifiedDelivery: _isOrderVerifiedFlow,
+            ),
+          ],
         ],
       ),
     );
@@ -7931,30 +10008,75 @@ Widget _buildConfirmationForm() {
                 ],
                 if (item.specialInstructions != null && item.specialInstructions!.trim().isNotEmpty) ...[
                   const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF3C7),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFFFDE68A)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(PhosphorIconsRegular.note, size: 12, color: Color(0xFFD97706)),
-                        const SizedBox(width: 4),
-                        Flexible(
-                          child: Text(
-                            item.specialInstructions!.trim(),
-                            style: GoogleFonts.poppins(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: const Color(0xFFB45309),
-                            ),
-                          ),
+                  Builder(
+                    builder: (context) {
+                      final rawInst = item.specialInstructions!.trim();
+                      final transInst = item.specialInstructionsTranslated ?? _kitchenNoteTranslations[rawInst];
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
                         ),
-                      ],
-                    ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(PhosphorIconsRegular.note, size: 13, color: Color(0xFFD97706)),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    rawInst,
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: const Color(0xFFB45309),
+                                    ),
+                                  ),
+                                ),
+                                if (transInst == null) ...[
+                                  InkWell(
+                                    onTap: () => _translateKitchenText(rawInst),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                      child: Text(
+                                        '🌐 Translate',
+                                        style: GoogleFonts.poppins(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w700,
+                                          color: const Color(0xFFB45309),
+                                          decoration: TextDecoration.underline,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (transInst != null && transInst.trim().isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.8),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '🇹🇭 $transInst',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF047857),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
                   ),
                 ],
                 const SizedBox(height: 6),
@@ -7988,45 +10110,166 @@ Widget _buildConfirmationForm() {
     );
   }
 
+  Future<void> _translateKitchenText(String rawText) async {
+    final text = rawText.trim();
+    if (text.isEmpty || _isTranslatingKitchenNote) return;
+    setState(() => _isTranslatingKitchenNote = true);
+    HapticFeedback.lightImpact();
+    try {
+      final res = await OrderService().translateKitchenNote(
+        text,
+        orderId: int.tryParse(_currentOrder.id),
+      );
+      final translated = res['translated']?.toString() ?? '';
+      if (translated.isNotEmpty && mounted) {
+        setState(() {
+          _kitchenNoteTranslations[text] = translated;
+        });
+      }
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _isTranslatingKitchenNote = false);
+    }
+  }
+
   Widget _buildCustomerNoteCard() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
     final note = _currentOrder.deliveryAddress?.note?.trim() ?? '';
     if (note.isEmpty) return const SizedBox.shrink();
 
+    final translated = _currentOrder.deliveryAddress?.noteTranslated ?? _kitchenNoteTranslations[note];
+
     return Container(
       width: double.infinity,
       color: cardBg,
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: const Color(0xFFF59E0B).withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFFDE68A)),
         ),
-        child: Row(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF59E0B).withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(PhosphorIconsFill.notePencil, size: 16, color: Color(0xFFD97706)),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(PhosphorIconsFill.notePencil, size: 16, color: Color(0xFFD97706)),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Customer Kitchen Note (မီးဖိုချောင်မှတ်ချက်)',
+                      style: GoogleFonts.poppins(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: const Color(0xFFB45309),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_isTranslatingKitchenNote)
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFD97706)),
+                  )
+                else if (translated != null && translated.trim().isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFA7F3D0)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(PhosphorIconsFill.checkCircle, size: 12, color: Color(0xFF059669)),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Translated',
+                          style: GoogleFonts.poppins(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFF065F46),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  InkWell(
+                    onTap: () => _translateKitchenText(note),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD97706),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(PhosphorIconsRegular.translate, size: 12, color: Colors.white),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Translate 🌐',
+                            style: GoogleFonts.poppins(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
+            const SizedBox(height: 8),
+            // Original Customer Note
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                ),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Customer Kitchen Note',
-                    style: GoogleFonts.poppins(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFFB45309),
-                    ),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          'Original',
+                          style: GoogleFonts.poppins(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: const Color(0xFFB45309),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -8035,12 +10278,59 @@ Widget _buildConfirmationForm() {
                       fontSize: 13,
                       fontStyle: FontStyle.italic,
                       height: 1.4,
-                      color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F),
+                      color: isDark ? Colors.white : const Color(0xFF1E293B),
                     ),
                   ),
                 ],
               ),
             ),
+            // Translated Thai Kitchen Note (if available)
+            if (translated != null && translated.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFA7F3D0)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            '🇹🇭 Thai Kitchen Note (စားဖိုမှူးအတွက်)',
+                            style: GoogleFonts.poppins(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      translated.trim(),
+                      style: GoogleFonts.poppins(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.4,
+                        color: const Color(0xFF065F46),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -8053,39 +10343,198 @@ Widget _buildConfirmationForm() {
     final status = _currentOrder.status.toUpperCase();
     final t = AppLocalizations.of(context);
 
-    if (status == 'PENDING' || status == 'COOKING' || status == 'ON_THE_WAY') {
-      return const SizedBox.shrink();
+    if (status == 'AWAITING_APPROVAL' &&
+        _currentOrder.paymentSlipUrl != null &&
+        _currentOrder.paymentSlipUrl!.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            color: cardBg,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: _buildPaymentSlipSection(),
+          ),
+          _buildSectionDivider(),
+        ],
+      );
     }
 
     if (status == 'READY_FOR_PICKUP') {
-      final hasTracking = _currentOrder.trackingUrl != null && _currentOrder.trackingUrl!.trim().isNotEmpty;
       final hasRider = _currentOrder.riderName != null && _currentOrder.riderName!.trim().isNotEmpty;
       final cleanNo = _cleanOrderNo(_currentOrder.lastOrderNo);
 
-      return Container(
-        width: double.infinity,
-        color: cardBg,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-        child: Column(
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            color: cardBg,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(PhosphorIconsFill.package, color: Color(0xFF10B981), size: 20),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Food Packed & Ready for Pickup 📦',
+                            style: GoogleFonts.poppins(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF10B981),
+                            ),
+                          ),
+                          Text(
+                            hasRider
+                                ? 'Courier ${_currentOrder.riderName ?? ""} (${_currentOrder.vehicleNo ?? ""}) will arrive shortly.'
+                                : 'Food is waiting at the counter for courier pickup.',
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(PhosphorIconsFill.ticket, size: 16, color: Color(0xFF10B981)),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Pickup Code: MT-$cleanNo',
+                            style: GoogleFonts.poppins(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? Colors.white : const Color(0xFF1E293B),
+                            ),
+                          ),
+                        ],
+                      ),
+                      GestureDetector(
+                        onTap: () {
+                          Clipboard.setData(ClipboardData(text: 'MT-$cleanNo'));
+                          AppDialog.showToast(context, 'Pickup code copied');
+                        },
+                        child: const Icon(PhosphorIconsRegular.copy, size: 16, color: Color(0xFF10B981)),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_currentOrder.isLalamoveDelivery) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _isDispatchingLalamove ? null : _reDispatchLalamove,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Theme.of(context).hintColor,
+                            side: BorderSide(color: Theme.of(context).dividerColor),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          icon: const Icon(PhosphorIconsFill.arrowsClockwise, size: 14),
+                          label: Text(
+                            _isDispatchingLalamove
+                                ? 'Re-Dispatching...'
+                                : (t?.translate('redispatch_rider') ?? 'Re-Dispatch'),
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _switchToShopDriver,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Theme.of(context).hintColor,
+                            side: BorderSide(color: Theme.of(context).dividerColor),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          icon: const Icon(PhosphorIconsFill.moped, size: 14),
+                          label: Text(
+                            t?.translate('switch_to_shop_driver') ?? 'Shop Driver',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          _buildSectionDivider(),
+        ],
+      );
+    }
+
+    if (status == 'ON_THE_WAY') {
+      final isInHouseDriver =
+          _currentOrder.driverId != null && !_currentOrder.isLalamoveDelivery;
+      if (_showAssignedRider || isInHouseDriver) {
+        return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            if (_showAssignedRider)
+              Container(
+                width: double.infinity,
+                color: cardBg,
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                child: _buildRiderSection(),
+              ),
+            if (isInHouseDriver) _buildDeliveryProofSection(),
+            _buildSectionDivider(),
+          ],
+        );
+      }
+      return const SizedBox.shrink();
+    }
+
+    if (status == 'DELIVERED') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            color: cardBg,
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(PhosphorIconsFill.package, color: Color(0xFF10B981), size: 20),
-                ),
-                const SizedBox(width: 10),
+                const Icon(PhosphorIconsFill.checkCircle, color: Color(0xFF10B981), size: 24),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Food Packed & Ready for Pickup 📦',
+                        'Order Delivered Successfully',
                         style: GoogleFonts.poppins(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -8093,101 +10542,28 @@ Widget _buildConfirmationForm() {
                         ),
                       ),
                       Text(
-                        hasRider
-                            ? 'Courier ${_currentOrder.riderName ?? ""} (${_currentOrder.vehicleNo ?? ""}) will arrive shortly.'
-                            : 'Food is waiting at the counter for courier pickup.',
+                        'Customer has received this order.',
                         style: GoogleFonts.poppins(
                           fontSize: 12,
-                          color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+                          color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B),
                         ),
                       ),
                     ],
                   ),
                 ),
+                if (_currentOrder.proofPhotoUrl != null && _currentOrder.proofPhotoUrl!.isNotEmpty)
+                  TextButton(
+                    onPressed: () => _showProofOfDeliveryDialog(_currentOrder.proofPhotoUrl!),
+                    child: Text(
+                      'View POD',
+                      style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF10B981)),
+                    ),
+                  ),
               ],
             ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(PhosphorIconsFill.ticket, size: 16, color: Color(0xFF10B981)),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Pickup Code: MT-$cleanNo',
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : const Color(0xFF1E293B),
-                        ),
-                      ),
-                    ],
-                  ),
-                  GestureDetector(
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: 'MT-$cleanNo'));
-                      AppDialog.showToast(context, 'Pickup code copied');
-                    },
-                    child: const Icon(PhosphorIconsRegular.copy, size: 16, color: Color(0xFF10B981)),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-
-
-    if (status == 'DELIVERED') {
-      return Container(
-        width: double.infinity,
-        color: cardBg,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-        child: Row(
-          children: [
-            const Icon(PhosphorIconsFill.checkCircle, color: Color(0xFF10B981), size: 24),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Order Delivered Successfully',
-                    style: GoogleFonts.poppins(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: const Color(0xFF10B981),
-                    ),
-                  ),
-                  Text(
-                    'Customer has received this order.',
-                    style: GoogleFonts.poppins(
-                      fontSize: 12,
-                      color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (_currentOrder.proofPhotoUrl != null && _currentOrder.proofPhotoUrl!.isNotEmpty)
-              TextButton(
-                onPressed: () => _showProofOfDeliveryDialog(_currentOrder.proofPhotoUrl!),
-                child: Text(
-                  'View POD',
-                  style: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600, color: const Color(0xFF10B981)),
-                ),
-              ),
-          ],
-        ),
+          ),
+          _buildSectionDivider(),
+        ],
       );
     }
 
@@ -8197,19 +10573,21 @@ Widget _buildConfirmationForm() {
   Widget _buildVerifiedPaymentSummaryCard() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
-    final t = AppLocalizations.of(context);
 
     final rawSubtotal = _currentOrder.foodPrice;
-    final deliveryFee = _currentOrder.deliveryFee;
+    final enteredFee = double.tryParse(_deliveryFeeController.text.replaceAll(',', '')) ?? 0.0;
+    final deliveryFee = (_currentOrder.status == 'PENDING' && !_isOrderVerifiedFlow && enteredFee > 0)
+        ? enteredFee
+        : _currentOrder.deliveryFee;
     final hasTax = _currentOrder.taxEnable || _currentOrder.resolvedTaxAmount > 0;
     final taxAmount = _currentOrder.resolvedTaxAmount > 0
         ? _currentOrder.resolvedTaxAmount
         : (_currentOrder.taxAmount > 0 ? _currentOrder.taxAmount : 0.0);
     final discountAmount = _currentOrder.discountAmount;
     final transactionDiscount = _currentOrder.transactionDiscount;
-    final totalAmount = _currentOrder.totalAmount > 0
-        ? _currentOrder.totalAmount
-        : _currentOrder.checkoutTotal;
+    final totalAmount = (_currentOrder.status == 'PENDING' && !_isOrderVerifiedFlow && enteredFee > 0)
+        ? ((rawSubtotal > 0 ? rawSubtotal : _currentOrder.checkoutTotal) + deliveryFee + (hasTax && taxAmount > 0 ? taxAmount : 0.0) - discountAmount - transactionDiscount).clamp(0.0, double.infinity)
+        : (_currentOrder.totalAmount > 0 ? _currentOrder.totalAmount : _currentOrder.checkoutTotal);
     final itemsSubtotal = rawSubtotal > 0
         ? rawSubtotal
         : (totalAmount - deliveryFee - (hasTax && taxAmount > 0 ? taxAmount : 0.0) + discountAmount + transactionDiscount)
@@ -8246,6 +10624,24 @@ Widget _buildConfirmationForm() {
                   color: isDark ? Colors.white : const Color(0xFF0F172A),
                 ),
               ),
+              if (_currentOrder.isCodPayment) ...[
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'COD • Cash',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFFD97706),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 14),
@@ -8330,13 +10726,17 @@ Widget _buildConfirmationForm() {
                           ? 'Free'
                           : (deliveryFee > 0
                               ? deliveryFee.toStringAsFixed(2)
-                              : 'Free'),
+                              : (_currentOrder.status == 'PENDING' && !_isOrderVerifiedFlow
+                                  ? 'Est. pending'
+                                  : 'Free')),
                       style: GoogleFonts.poppins(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: _currentOrder.isFreeDelivery || deliveryFee == 0
+                        color: _currentOrder.isFreeDelivery
                             ? const Color(0xFF10B981)
-                            : (isDark ? Colors.white : const Color(0xFF0F172A)),
+                            : (deliveryFee > 0
+                                ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                                : const Color(0xFF94A3B8)),
                       ),
                     ),
                   ],
@@ -8445,6 +10845,71 @@ Widget _buildConfirmationForm() {
                     ),
                   ],
                 ),
+                if (_currentOrder.isCodPayment) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF064E3B).withValues(alpha: 0.35)
+                          : const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF059669).withValues(alpha: 0.5)
+                            : const Color(0xFFA7F3D0),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '1. Collect Cash from Rider at Shop:',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? const Color(0xFFA7F3D0) : const Color(0xFF065F46),
+                              ),
+                            ),
+                            Text(
+                              '฿${(totalAmount - (_currentOrder.isFreeDelivery ? 0.0 : deliveryFee)).clamp(0.0, double.infinity).toStringAsFixed(2)}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: isDark ? const Color(0xFF34D399) : const Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '2. Rider Collects from Customer:',
+                              style: GoogleFonts.poppins(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF047857),
+                              ),
+                            ),
+                            Text(
+                              '฿${totalAmount.toStringAsFixed(2)}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? Colors.white : const Color(0xFF065F46),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -8457,37 +10922,28 @@ Widget _buildConfirmationForm() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
     final dividerColor = isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9);
+    final t = AppLocalizations.of(context);
 
-    return InkWell(
-      onTap: _showCustomerInfoBottomSheet,
-      child: Container(
-        width: double.infinity,
-        color: cardBg,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      'Customer & Delivery Address',
-                      style: GoogleFonts.poppins(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: isDark ? Colors.white : const Color(0xFF1E293B),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      PhosphorIconsRegular.caretRight,
-                      size: 14,
-                      color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                    ),
-                  ],
+    return Container(
+      width: double.infinity,
+      color: cardBg,
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // ── Header: Customer & Delivery Address ──
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Customer & Delivery Address',
+                style: GoogleFonts.poppins(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF1E293B),
                 ),
+              ),
+              if (_currentOrder.deliveryAddressDetail.isNotEmpty)
                 GestureDetector(
                   onTap: () {
                     Clipboard.setData(ClipboardData(text: _currentOrder.deliveryAddressDetail));
@@ -8502,11 +10958,7 @@ Widget _buildConfirmationForm() {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          PhosphorIconsRegular.copy,
-                          size: 13,
-                          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                        ),
+                        Icon(PhosphorIconsRegular.copy, size: 13, color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
                         const SizedBox(width: 4),
                         Text(
                           'Copy',
@@ -8520,13 +10972,17 @@ Widget _buildConfirmationForm() {
                     ),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 18,
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // ── Customer Contact Row ──
+          Row(
+            children: [
+              GestureDetector(
+                onTap: _showCustomerAvatarDialog,
+                child: CircleAvatar(
+                  radius: 20,
                   backgroundColor: AppColors.primary.withValues(alpha: 0.1),
                   backgroundImage: (_currentOrder.customerAvatar != null &&
                           _currentOrder.customerAvatar!.isNotEmpty)
@@ -8546,61 +11002,162 @@ Widget _buildConfirmationForm() {
                         )
                       : null,
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _currentOrder.customerName,
-                        style: GoogleFonts.poppins(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : const Color(0xFF1E293B),
-                        ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _currentOrder.customerName.isNotEmpty ? _currentOrder.customerName : 'Customer',
+                      style: GoogleFonts.poppins(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? Colors.white : const Color(0xFF1E293B),
                       ),
-                      Text(
-                        _currentOrder.customerPhone,
-                        style: GoogleFonts.poppins(
-                          fontSize: 12,
-                          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                _buildCircularIcon(PhosphorIconsFill.phone, onTap: _callCustomer),
-                const SizedBox(width: 8),
-                if (_currentOrder.status != 'CANCELED')
-                  _buildCircularIcon(
-                    PhosphorIconsFill.chatCircleDots,
-                    onTap: _openCustomerChat,
-                    badgeCount: _chatUnreadCount,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Divider(color: dividerColor, height: 1),
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(PhosphorIconsFill.mapPin, size: 16, color: Color(0xFFED3973)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _currentOrder.deliveryAddressDetail,
-                    style: GoogleFonts.poppins(
-                      fontSize: 12,
-                      height: 1.4,
-                      color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
                     ),
-                  ),
+                    Text(
+                      _currentOrder.customerPhone.isNotEmpty ? _currentOrder.customerPhone : '-',
+                      style: GoogleFonts.poppins(
+                        fontSize: 12,
+                        color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
+              _buildCircularIcon(PhosphorIconsFill.phone, onTap: _callCustomer),
+              const SizedBox(width: 8),
+              if (_currentOrder.status != 'CANCELED')
+                _buildCircularIcon(
+                  PhosphorIconsFill.chatCircleDots,
+                  onTap: _openCustomerChat,
+                  badgeCount: _chatUnreadCount,
+                ),
+              const SizedBox(width: 8),
+              _buildCircularIcon(
+                PhosphorIconsRegular.copy,
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: _currentOrder.customerPhone));
+                  AppDialog.showToast(context, t?.translate('copied') ?? 'Copied');
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Divider(color: dividerColor, height: 1),
+          const SizedBox(height: 14),
+
+          // ── Delivery Map or Pickup ──
+          if (_currentOrder.isPickupFulfillment) ...[
+            _buildPickupSectionContent(),
+          ] else ...[
+            OrderDeliveryMapCard(
+              order: _currentOrder,
+              shopLatitude: _shopLatitude,
+              shopLongitude: _shopLongitude,
+            ),
+          ],
+
+          if (_currentOrder.isScheduled) ...[
+            const SizedBox(height: 12),
+            _buildScheduledInfo(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _showCustomerAvatarDialog() {
+    if (_currentOrder.customerAvatar == null || _currentOrder.customerAvatar!.isEmpty) return;
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: EdgeInsets.zero,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => Navigator.pop(context),
+                child: Container(color: Colors.black54),
+              ),
+            ),
+            InteractiveViewer(
+              child: CachedNetworkImage(
+                imageUrl: _currentOrder.customerAvatar!,
+                fit: BoxFit.contain,
+                placeholder: (context, url) => const CustomLoadingIndicator(size: 32),
+                errorWidget: (context, url, error) => const Icon(Icons.person, color: Colors.white, size: 64),
+              ),
+            ),
+            Positioned(
+              top: 40,
+              right: 20,
+              child: IconButton(
+                icon: const Icon(Icons.close, color: Colors.white, size: 30),
+                onPressed: () => Navigator.pop(context),
+              ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPickupSectionContent() {
+    final t = AppLocalizations.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFDF2F8),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              PhosphorIconsRegular.shoppingBag,
+              size: 18,
+              color: AppColors.primary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  t?.translate('pickup') ?? 'Pickup',
+                  style: GoogleFonts.poppins(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  t?.translate('pickup_at_shop_desc') ??
+                      'Customer will pick up this order at your shop.',
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    color: AppColors.onSurfaceVariant,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -8857,10 +11414,24 @@ Widget _buildConfirmationForm() {
                           ),
                           GestureDetector(
                             onTap: () {
-                              Clipboard.setData(
-                                ClipboardData(text: _currentOrder.deliveryAddressDetail),
-                              );
-                              AppDialog.showToast(context, 'Address copied to clipboard');
+                              final buffer = StringBuffer();
+                              final addr = _currentOrder.deliveryAddress;
+                              final building = addr?.buildingName?.trim();
+                              final floor = addr?.floor?.trim();
+                              final street = addr?.streetLine.trim() ?? '';
+                              final note = addr?.note?.trim();
+                              final phone = _currentOrder.customerPhone.trim();
+                              final name = _currentOrder.customerName.trim();
+
+                              if (name.isNotEmpty && name != 'Customer') buffer.writeln('Customer: $name');
+                              if (phone.isNotEmpty && phone != '-') buffer.writeln('Phone: $phone');
+                              if (building != null && building.isNotEmpty) buffer.writeln('Building: $building');
+                              if (floor != null && floor.isNotEmpty) buffer.writeln('Room/Floor: $floor');
+                              if (street.isNotEmpty) buffer.writeln('Address: $street');
+                              if (note != null && note.isNotEmpty) buffer.writeln('Note: $note');
+
+                              Clipboard.setData(ClipboardData(text: buffer.toString().trim()));
+                              AppDialog.showToast(context, 'Delivery address copied to clipboard');
                             },
                             child: Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -8887,7 +11458,56 @@ Widget _buildConfirmationForm() {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      if (_currentOrder.deliveryAddress?.buildingName != null &&
+                          _currentOrder.deliveryAddress!.buildingName!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.primary.withValues(alpha: 0.22)),
+                          ),
+                          child: Row(
+                            children: [
+                              ShaderMask(
+                                shaderCallback: (bounds) => AppColors.primaryGradient.createShader(bounds),
+                                child: const Icon(PhosphorIconsFill.buildings, size: 15, color: Colors.white),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  _currentOrder.deliveryAddress!.buildingName!.trim(),
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_currentOrder.deliveryAddress?.floor != null &&
+                          _currentOrder.deliveryAddress!.floor!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(PhosphorIconsRegular.door, size: 14, color: textMuted),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Room/Floor: ${_currentOrder.deliveryAddress!.floor!.trim()}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 8),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -8909,6 +11529,43 @@ Widget _buildConfirmationForm() {
                           ),
                         ],
                       ),
+                      if (_currentOrder.deliveryAddress?.latitude != null &&
+                          _currentOrder.deliveryAddress!.latitude != 0) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(sheetContext);
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => OrderLocationMapScreen(
+                                    order: _currentOrder,
+                                    shopLatitude: _shopLatitude,
+                                    shopLongitude: _shopLongitude,
+                                  ),
+                                ),
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              side: const BorderSide(color: Color(0xFFFF5252)),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            icon: const Icon(PhosphorIconsRegular.mapPinLine, size: 15, color: Color(0xFFFF5252)),
+                            label: Text(
+                              'View Delivery Map',
+                              style: GoogleFonts.poppins(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFFFF5252),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (_currentOrder.deliveryAddress?.note != null &&
                           _currentOrder.deliveryAddress!.note!.trim().isNotEmpty) ...[
                         const SizedBox(height: 10),
@@ -9047,7 +11704,7 @@ Widget _buildConfirmationForm() {
             isError: false,
           );
         }
-        await _fetchOrderDetails();
+        await _fetchOrderDetails(showLoading: false);
         if (mounted) {
           _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
         }
@@ -9165,565 +11822,4 @@ class _FullScreenTextInput extends StatefulWidget {
   State<_FullScreenTextInput> createState() => _FullScreenTextInputState();
 }
 
-class _FullScreenTextInputState extends State<_FullScreenTextInput> {
-  late TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.initialValue);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  Widget _buildAppIcon({
-    required String name,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              name,
-              style: GoogleFonts.poppins(
-                color: Theme.of(context).cardColor,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              ),
-            ),
-          ),
-          SizedBox(height: 8),
-          Text(
-            'Open $name',
-            style: GoogleFonts.poppins(
-              color: (Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFFCBD5E1)
-                  : const Color(0xFF64748B)),
-              fontSize: 12,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    final available =
-        media.size.height - media.viewInsets.bottom - media.padding.top - 16;
-    final maxHeight = available < 0 ? 0.0 : available;
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + media.padding.bottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-            Text(
-              widget.label,
-              style: GoogleFonts.poppins(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: (Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white
-                    : const Color(0xFF1E293B)),
-              ),
-            ),
-            if (widget.description != null) ...[
-              SizedBox(height: 8),
-              Text(
-                widget.description!,
-                style: GoogleFonts.poppins(
-                  fontSize: 14,
-                  color: (Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFFCBD5E1)
-                      : const Color(0xFF64748B)),
-                ),
-              ),
-            ],
-            SizedBox(height: 24),
-            if (widget.showDeliveryApps) ...[
-              Text(
-                'Calculate delivery fee',
-                style: GoogleFonts.poppins(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: (Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white
-                      : const Color(0xFF1E293B)),
-                ),
-              ),
-              SizedBox(height: 12),
-              Row(
-                children: [
-                  _buildAppIcon(
-                    name: 'Bolt',
-                    color: const Color(0xFF32C671),
-                    onTap: () async {
-                      final url = Uri.parse('bolt://');
-                      try {
-                        await launchUrl(
-                          url,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      } catch (e) {
-                        if (!context.mounted) return;
-                        _showAppNotInstalledSnackbar(context, 'Bolt');
-                      }
-                    },
-                  ),
-                  SizedBox(width: 24),
-                  _buildAppIcon(
-                    name: 'Grab',
-                    color: const Color(0xFF00B14F),
-                    onTap: () async {
-                      final url = Uri.parse('grab://open');
-                      try {
-                        await launchUrl(
-                          url,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      } catch (e) {
-                        if (!context.mounted) return;
-                        _showAppNotInstalledSnackbar(context, 'Grab');
-                      }
-                    },
-                  ),
-                ],
-              ),
-              SizedBox(height: 24),
-            ],
-            if (widget.fieldLabel != null) ...[
-              Text(
-                widget.fieldLabel!,
-                style: GoogleFonts.poppins(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: (Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFFCBD5E1)
-                      : const Color(0xFF64748B)),
-                ),
-              ),
-              SizedBox(height: 8),
-            ],
-            TextField(
-              controller: _controller,
-              keyboardType: widget.keyboardType,
-              inputFormatters: widget.inputFormatters,
-              autofocus: true,
-              style: GoogleFonts.poppins(fontSize: 14),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: Theme.of(context).cardColor,
-                hintText: widget.placeholder ?? 'Enter ${widget.label}',
-                hintStyle: GoogleFonts.poppins(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFF64748B)
-                      : const Color(0xFF94A3B8),
-                ),
-                suffixText: widget.suffixText,
-                suffixStyle: GoogleFonts.poppins(
-                  color: (Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFFCBD5E1)
-                      : const Color(0xFF64748B)),
-                  fontWeight: FontWeight.w500,
-                ),
-                suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _controller,
-                  builder: (context, value, child) {
-                    if (value.text.isEmpty) return const SizedBox.shrink();
-                    return IconButton(
-                      icon: Icon(Icons.clear, color: Colors.grey, size: 20),
-                      onPressed: () {
-                        _controller.clear();
-                      },
-                    );
-                  },
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 16,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: AppColors.primary),
-                ),
-              ),
-            ),
-            SizedBox(height: 12),
-            if (widget.fieldLabel != null ||
-                widget.description !=
-                    null) // Only show paste for tracking url or similar
-              GestureDetector(
-                onTap: () async {
-                  final data = await Clipboard.getData('text/plain');
-                  if (data?.text != null) {
-                    _controller.text = data!.text!;
-                  }
-                },
-                child: Row(
-                  children: [
-                    Icon(
-                      PhosphorIconsRegular.clipboard,
-                      color: Color(0xFFE11D48),
-                      size: 20,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      'Paste from Clipboard',
-                      style: GoogleFonts.poppins(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: const Color(0xFFE11D48),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 24),
-            PrimaryGradientButton(
-              onPressed: () {
-                Navigator.pop(context, _controller.text);
-              },
-              text: 'Save',
-              height: 56,
-              borderRadius: 16,
-            ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _OrderDetailMapGridPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final gridPaint = Paint()
-      ..color = const Color(0xFF64748B).withValues(alpha: 0.12)
-      ..strokeWidth = 1.0;
-
-    const step = 20.0;
-    for (double y = 0; y < size.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
-    }
-    for (double x = 0; x < size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
-    }
-
-    final routePaint = Paint()
-      ..color = const Color(0xFF64748B).withValues(alpha: 0.20)
-      ..strokeWidth = 3.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(size.width * 0.12, size.height * 0.5),
-      Offset(size.width * 0.88, size.height * 0.5),
-      routePaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _IncomingFloatingNotificationData {
-  final String senderName;
-  final String? senderAvatar;
-  final String messageText;
-  final VoidCallback onTap;
-  final VoidCallback onDismiss;
-
-  _IncomingFloatingNotificationData({
-    required this.senderName,
-    this.senderAvatar,
-    required this.messageText,
-    required this.onTap,
-    required this.onDismiss,
-  });
-}
-
-class _FloatingMessengerNotificationBanner extends StatefulWidget {
-  final _IncomingFloatingNotificationData data;
-
-  const _FloatingMessengerNotificationBanner({
-    super.key,
-    required this.data,
-  });
-
-  @override
-  State<_FloatingMessengerNotificationBanner> createState() =>
-      _FloatingMessengerNotificationBannerState();
-}
-
-class _FloatingMessengerNotificationBannerState
-    extends State<_FloatingMessengerNotificationBanner>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _animController;
-  late Animation<Offset> _slideAnimation;
-  late Animation<double> _fadeAnimation;
-  Timer? _autoDismissTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _animController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 380),
-      reverseDuration: const Duration(milliseconds: 250),
-    );
-
-    _slideAnimation = Tween<Offset>(
-      begin: const Offset(0, -1.2),
-      end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: _animController,
-        curve: Curves.easeOutBack,
-        reverseCurve: Curves.easeInCubic,
-      ),
-    );
-
-    _fadeAnimation = CurvedAnimation(
-      parent: _animController,
-      curve: Curves.easeOut,
-      reverseCurve: Curves.easeIn,
-    );
-
-    HapticFeedback.mediumImpact();
-    _animController.forward();
-
-    _autoDismissTimer = Timer(const Duration(seconds: 5), () {
-      _dismiss();
-    });
-  }
-
-  void _dismiss() {
-    if (!mounted) return;
-    _autoDismissTimer?.cancel();
-    _animController.reverse().then((_) {
-      if (mounted) {
-        widget.data.onDismiss();
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _autoDismissTimer?.cancel();
-    _animController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
-    final textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
-    final textSecondary = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
-    final borderColor = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
-
-    return SlideTransition(
-      position: _slideAnimation,
-      child: FadeTransition(
-        opacity: _fadeAnimation,
-        child: GestureDetector(
-          onVerticalDragEnd: (details) {
-            if ((details.primaryVelocity ?? 0) < -80) {
-              _dismiss();
-            }
-          },
-          onTap: () {
-            _autoDismissTimer?.cancel();
-            widget.data.onTap();
-          },
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: borderColor, width: 1.2),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.16),
-                  blurRadius: 22,
-                  offset: const Offset(0, 8),
-                ),
-                BoxShadow(
-                  color: AppColors.primary.withValues(alpha: 0.10),
-                  blurRadius: 10,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                // Messenger-style Avatar with Chat Bubble badge
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    CircleAvatar(
-                      radius: 20,
-                      backgroundColor: AppColors.primary.withValues(alpha: 0.12),
-                      backgroundImage: (widget.data.senderAvatar != null &&
-                              widget.data.senderAvatar!.isNotEmpty)
-                          ? CachedNetworkImageProvider(widget.data.senderAvatar!)
-                          : null,
-                      child: (widget.data.senderAvatar == null ||
-                              widget.data.senderAvatar!.isEmpty)
-                          ? Text(
-                              widget.data.senderName.isNotEmpty
-                                  ? widget.data.senderName[0].toUpperCase()
-                                  : 'C',
-                              style: GoogleFonts.poppins(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.primary,
-                              ),
-                            )
-                          : null,
-                    ),
-                    Positioned(
-                      right: -2,
-                      bottom: -2,
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          gradient: AppColors.primaryGradient,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: cardBg, width: 2),
-                        ),
-                        child: const Icon(
-                          PhosphorIconsFill.chatCircleDots,
-                          size: 10,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 12),
-                // Sender name & message preview
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              widget.data.senderName,
-                              style: GoogleFonts.poppins(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: textPrimary,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                            decoration: BoxDecoration(
-                              color: AppColors.primary.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              'now',
-                              style: GoogleFonts.poppins(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.primary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.data.messageText,
-                        style: GoogleFonts.poppins(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: textSecondary,
-                          height: 1.3,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                // Reply Action Pill
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                  decoration: BoxDecoration(
-                    gradient: AppColors.primaryGradient,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Reply',
-                        style: GoogleFonts.poppins(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(width: 3),
-                      const Icon(
-                        PhosphorIconsBold.arrowRight,
-                        size: 11,
-                        color: Colors.white,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
+... [truncated for diff preview]

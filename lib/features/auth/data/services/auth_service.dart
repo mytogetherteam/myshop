@@ -6,6 +6,7 @@ import 'package:my_shop/core/network/api_helper.dart';
 import 'package:my_shop/features/auth/data/models/auth_models.dart';
 import 'package:my_shop/core/network/api_client.dart';
 import 'package:my_shop/core/notifications/notification_service.dart';
+import 'package:my_shop/features/orders/presentation/widgets/lalamove_delivery_top_banner.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -155,6 +156,7 @@ class AuthService {
     } catch (e) {
       debugPrint('[AuthService.logout] API error (ignored): $e');
     } finally {
+      LalamoveDeliveryBannerController.instance.reset();
       await StorageService.instance.clearAll();
     }
   }
@@ -162,6 +164,7 @@ class AuthService {
   Future<bool> deleteAccount() async {
     try {
       await ApiClient().dio.delete('$_authPath/delete-account');
+      LalamoveDeliveryBannerController.instance.reset();
       await NotificationService().unregisterDevice();
       await StorageService.instance.clearAll();
       return true;
@@ -226,6 +229,7 @@ class AuthService {
       // Refresh token ကုန်သွားတာ သို့မဟုတ် invalid ဖြစ်နေတာ - storage ကို clear လုပ်ပါ
       if (statusCode == 401 || statusCode == 403 || statusCode == 422) {
         debugPrint('[AuthService.performRefresh] Refresh token expired/invalid - clearing storage');
+        LalamoveDeliveryBannerController.instance.reset();
         await StorageService.instance.clearAll();
         return null;
       }

@@ -12,6 +12,8 @@ const _kDeclineRed = Color(0xFFE41E3F);
 
 /// Messenger-style active call screen for Shop app.
 class ActiveCallScreen extends StatefulWidget {
+  static final ValueNotifier<bool> isVisibleNotifier = ValueNotifier(false);
+
   final String callerName;
   final String? callerImageUrl;
   const ActiveCallScreen({super.key, required this.callerName, this.callerImageUrl});
@@ -21,6 +23,8 @@ class ActiveCallScreen extends StatefulWidget {
 }
 
 class _ActiveCallScreenState extends State<ActiveCallScreen> {
+  static int _visibleCount = 0;
+
   final _call = ShopCallSession();
   Duration _elapsed = Duration.zero;
   late DateTime _connectedAt;
@@ -28,12 +32,20 @@ class _ActiveCallScreenState extends State<ActiveCallScreen> {
   @override
   void initState() {
     super.initState();
-    _connectedAt = DateTime.now();
+    _visibleCount++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ActiveCallScreen.isVisibleNotifier.value = _visibleCount > 0;
+    });
+    _connectedAt = _call.connectedAt ?? DateTime.now();
+    _elapsed = DateTime.now().difference(_connectedAt);
 
     Future.doWhile(() async {
       await Future.delayed(const Duration(seconds: 1));
       if (!mounted) return false;
-      if (_call.state.value != ShopCallState.connected) return false;
+      final s = _call.state.value;
+      if (s != ShopCallState.connected && s != ShopCallState.reconnecting) {
+        return false;
+      }
       setState(() => _elapsed = DateTime.now().difference(_connectedAt));
       return true;
     });
@@ -49,6 +61,11 @@ class _ActiveCallScreenState extends State<ActiveCallScreen> {
 
   @override
   void dispose() {
+    _visibleCount--;
+    if (_visibleCount < 0) _visibleCount = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ActiveCallScreen.isVisibleNotifier.value = _visibleCount > 0;
+    });
     _call.state.removeListener(_onStateChanged);
     super.dispose();
   }
@@ -85,18 +102,55 @@ class _ActiveCallScreenState extends State<ActiveCallScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                const SizedBox(height: 44),
-                Text(
-                  widget.callerName,
-                  style: GoogleFonts.inter(
-                    color: Colors.white, fontSize: 24,
-                    fontWeight: FontWeight.w700, letterSpacing: -0.3,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                  child: Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () {
+                          if (Navigator.canPop(context)) Navigator.of(context).pop();
+                        },
+                        child: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Colors.white.withValues(alpha: 0.15),
+                          ),
+                          child: const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text(
+                              widget.callerName,
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.inter(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Voice Call',
+                              style: GoogleFonts.inter(
+                                color: Colors.white.withValues(alpha: 0.72),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 36),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Voice Call',
-                  style: GoogleFonts.inter(color: Colors.white.withValues(alpha: 0.72), fontSize: 13),
                 ),
                 const Spacer(flex: 1),
                 // Avatar

@@ -71,7 +71,13 @@ class OrderModel {
   final int? driverId;
   final String? trackingUrl;
   final String? proofPhotoUrl;
+  final String? lalamoveOrderId;
   final String? lalamoveStatus;
+  final double lalamovePriorityFee;
+  final DateTime? scheduledDispatchAt;
+  final String? scheduledDispatchMode;
+  final double? driverLat;
+  final double? driverLon;
   final String? riderAvatar;
   final String? paymentMethodName;
   final String? paymentMethodIconUrl;
@@ -82,7 +88,28 @@ class OrderModel {
   final DateTime updatedAt;
   final String? paymentChannel;
   final bool isVerified;
-  bool get isOmisePayment => (paymentChannel ?? '').toUpperCase() == 'OMISE';
+  final String? handoverPin;
+  final bool isHandoverConfirmed;
+
+  String get effectiveHandoverPin {
+    if (handoverPin != null && handoverPin!.trim().isNotEmpty) {
+      return handoverPin!.trim();
+    }
+    final numId = int.tryParse(id) ?? 0;
+    final seed = (numId * 7919 + createdAt.millisecondsSinceEpoch % 10000).abs();
+    return (1000 + (seed % 9000)).toString();
+  }
+
+  bool get isCodPayment => (paymentChannel ?? '').toUpperCase() == 'COD';
+  bool get isOmisePayment => !isCodPayment && (paymentChannel ?? '').toUpperCase() == 'OMISE';
+  bool get isPaymentVerified => isVerified;
+  bool get hasPendingQueuedSchedule =>
+      (scheduledDispatchMode ?? '').toUpperCase() == 'QUEUED_AUTO_DISPATCH' &&
+      scheduledDispatchAt != null &&
+      (lalamoveOrderId == null || lalamoveOrderId!.trim().isEmpty);
+  bool get isNativeScheduledLalamove =>
+      (scheduledDispatchMode ?? '').toUpperCase() == 'LALAMOVE_NATIVE' &&
+      scheduledDispatchAt != null;
 
   final int shopOwnerId;
   final String shopName;
@@ -147,7 +174,15 @@ class OrderModel {
     this.driverId,
     this.trackingUrl,
     this.proofPhotoUrl,
+    this.lalamoveOrderId,
     this.lalamoveStatus,
+    this.lalamovePriorityFee = 0.0,
+    this.scheduledDispatchAt,
+    this.scheduledDispatchMode,
+    this.handoverPin,
+    this.isHandoverConfirmed = false,
+    this.driverLat,
+    this.driverLon,
     this.riderAvatar,
     this.paymentMethodName,
     this.paymentMethodIconUrl,
@@ -209,9 +244,9 @@ class OrderModel {
   String? get deliveryCycleNo => vehicleNo;
   String? get deliveryTrackingUrl => trackingUrl;
   bool get isLalamoveDelivery =>
-      (lalamoveStatus != null && lalamoveStatus!.trim().isNotEmpty) ||
-      (trackingUrl ?? '').toLowerCase().contains('lalamove') ||
-      (trackingUrl ?? '').toLowerCase().contains('http');
+      !isPickupFulfillment &&
+      ((lalamoveStatus != null && lalamoveStatus!.trim().isNotEmpty) ||
+          (isVerified && (trackingUrl ?? '').toLowerCase().contains('lalamove')));
   String? get customerAddress => deliveryAddress?.streetLine ?? deliveryAddress?.address;
 
   List<OrderModificationModel> get modifications {
@@ -271,7 +306,15 @@ class OrderModel {
     int? driverId,
     String? trackingUrl,
     String? proofPhotoUrl,
+    String? lalamoveOrderId,
     String? lalamoveStatus,
+    double? lalamovePriorityFee,
+    DateTime? scheduledDispatchAt,
+    String? scheduledDispatchMode,
+    String? handoverPin,
+    bool? isHandoverConfirmed,
+    double? driverLat,
+    double? driverLon,
     String? riderAvatar,
     String? paymentMethodName,
     String? paymentMethodIconUrl,
@@ -345,7 +388,15 @@ class OrderModel {
       driverId: driverId ?? this.driverId,
       trackingUrl: trackingUrl ?? this.trackingUrl,
       proofPhotoUrl: proofPhotoUrl ?? this.proofPhotoUrl,
+      lalamoveOrderId: lalamoveOrderId ?? this.lalamoveOrderId,
       lalamoveStatus: lalamoveStatus ?? this.lalamoveStatus,
+      lalamovePriorityFee: lalamovePriorityFee ?? this.lalamovePriorityFee,
+      scheduledDispatchAt: scheduledDispatchAt ?? this.scheduledDispatchAt,
+      scheduledDispatchMode: scheduledDispatchMode ?? this.scheduledDispatchMode,
+      handoverPin: handoverPin ?? this.handoverPin,
+      isHandoverConfirmed: isHandoverConfirmed ?? this.isHandoverConfirmed,
+      driverLat: driverLat ?? this.driverLat,
+      driverLon: driverLon ?? this.driverLon,
       riderAvatar: riderAvatar ?? this.riderAvatar,
       paymentMethodName: paymentMethodName ?? this.paymentMethodName,
       paymentMethodIconUrl: paymentMethodIconUrl ?? this.paymentMethodIconUrl,
@@ -379,6 +430,180 @@ class OrderModel {
     );
   }
 
+  /// Safely merges a potentially partial WebSocket / API update (such as a
+  /// 10-second `DRIVER_LOCATION` tick that lacks `lastOrderNo`, `customerName`,
+  /// `customerAvatar`, `deliveryAddress`, `handoverPin`, or `items`) into this
+  /// order without clobbering existing customer or order metadata.
+  OrderModel mergePartial(OrderModel incoming) {
+    final incomingLlmStatus = incoming.lalamoveStatus?.toUpperCase();
+    final isClearingDriver = incomingLlmStatus == 'ASSIGNING_DRIVER' ||
+        incomingLlmStatus == 'CANCELED' ||
+        incomingLlmStatus == 'CANCELLED' ||
+        incomingLlmStatus == 'REJECTED' ||
+        incomingLlmStatus == 'EXPIRED';
+
+    final hasRealIncomingOrderNo = incoming.lastOrderNo.trim().isNotEmpty &&
+        incoming.lastOrderNo.trim() != incoming.id.trim();
+    final mergedOrderNo = hasRealIncomingOrderNo
+        ? incoming.lastOrderNo
+        : (lastOrderNo.trim().isNotEmpty ? lastOrderNo : incoming.lastOrderNo);
+
+    final hasRealIncomingCustomer = incoming.customerName.trim().isNotEmpty &&
+        incoming.customerName.trim().toLowerCase() != 'customer';
+    final mergedCustomerName = hasRealIncomingCustomer
+        ? incoming.customerName
+        : (customerName.trim().isNotEmpty ? customerName : incoming.customerName);
+
+    final hasRealIncomingPhone = incoming.customerPhone.trim().isNotEmpty &&
+        incoming.customerPhone.trim() != '-';
+    final mergedCustomerPhone = hasRealIncomingPhone
+        ? incoming.customerPhone
+        : (customerPhone.trim().isNotEmpty ? customerPhone : incoming.customerPhone);
+
+    return OrderModel(
+      id: incoming.id.isNotEmpty ? incoming.id : id,
+      lastOrderNo: mergedOrderNo,
+      status: incoming.status.isNotEmpty ? incoming.status : status,
+      ongoing: incoming.ongoing,
+      statusLabel: (incoming.statusLabel != null && incoming.statusLabel!.isNotEmpty)
+          ? incoming.statusLabel
+          : statusLabel,
+      orderType: incoming.orderType.isNotEmpty ? incoming.orderType : orderType,
+      orderDeliveryType: incoming.orderDeliveryType ?? orderDeliveryType,
+      isScheduled: incoming.isScheduled || isScheduled,
+      scheduledDeliveryTime: incoming.scheduledDeliveryTime ?? scheduledDeliveryTime,
+      deliveryFee: incoming.deliveryFee > 0 ? incoming.deliveryFee : deliveryFee,
+      displayDeliveryFee: incoming.displayDeliveryFee.isNotEmpty
+          ? incoming.displayDeliveryFee
+          : displayDeliveryFee,
+      isFreeDelivery: incoming.isFreeDelivery || isFreeDelivery,
+      freeDeliveryActive: incoming.freeDeliveryActive || freeDeliveryActive,
+      freeDeliverySource: incoming.freeDeliverySource != 'NONE'
+          ? incoming.freeDeliverySource
+          : freeDeliverySource,
+      freeDeliveryStartsAt: incoming.freeDeliveryStartsAt ?? freeDeliveryStartsAt,
+      freeDeliveryEndsAt: incoming.freeDeliveryEndsAt ?? freeDeliveryEndsAt,
+      globalFreeDeliveryEndsAt:
+          incoming.globalFreeDeliveryEndsAt ?? globalFreeDeliveryEndsAt,
+      itemPrice: incoming.itemPrice > 0 ? incoming.itemPrice : itemPrice,
+      taxAmount: incoming.taxAmount > 0 ? incoming.taxAmount : taxAmount,
+      displayTaxAmount: incoming.taxAmount > 0 ? incoming.displayTaxAmount : displayTaxAmount,
+      taxEnable: incoming.taxEnable || taxEnable,
+      totalAmount: incoming.totalAmount > 0 ? incoming.totalAmount : totalAmount,
+      displayTotalAmount:
+          incoming.totalAmount > 0 ? incoming.displayTotalAmount : displayTotalAmount,
+      discountAmount:
+          incoming.discountAmount > 0 ? incoming.discountAmount : discountAmount,
+      displayDiscountAmount: incoming.displayDiscountAmount.isNotEmpty
+          ? incoming.displayDiscountAmount
+          : displayDiscountAmount,
+      transactionDiscount: incoming.transactionDiscount > 0
+          ? incoming.transactionDiscount
+          : transactionDiscount,
+      displayTransactionDiscount: incoming.displayTransactionDiscount.isNotEmpty
+          ? incoming.displayTransactionDiscount
+          : displayTransactionDiscount,
+      couponName: incoming.couponName ?? couponName,
+      couponCode: incoming.couponCode ?? couponCode,
+      shopCoupon: incoming.shopCoupon ?? shopCoupon,
+      previousTotalAmount: incoming.previousTotalAmount > 0
+          ? incoming.previousTotalAmount
+          : previousTotalAmount,
+      displayPreviousTotalAmount: incoming.displayPreviousTotalAmount.isNotEmpty
+          ? incoming.displayPreviousTotalAmount
+          : displayPreviousTotalAmount,
+      items: incoming.items.isNotEmpty ? incoming.items : items,
+      deliveryAddress: incoming.deliveryAddress ?? deliveryAddress,
+      paymentSlipUrl: incoming.paymentSlipUrl ?? paymentSlipUrl,
+      riderName: isClearingDriver ? null : (incoming.riderName ?? riderName),
+      riderPhone: isClearingDriver ? null : (incoming.riderPhone ?? riderPhone),
+      vehicleNo: isClearingDriver ? null : (incoming.vehicleNo ?? vehicleNo),
+      driverId: isClearingDriver ? null : (incoming.driverId ?? driverId),
+      trackingUrl: (incoming.trackingUrl != null && incoming.trackingUrl!.trim().isNotEmpty)
+          ? incoming.trackingUrl
+          : trackingUrl,
+      proofPhotoUrl: incoming.proofPhotoUrl ?? proofPhotoUrl,
+      lalamoveOrderId: (incoming.lalamoveOrderId != null &&
+              incoming.lalamoveOrderId!.trim().isNotEmpty)
+          ? incoming.lalamoveOrderId
+          : lalamoveOrderId,
+      lalamoveStatus: (incoming.lalamoveStatus != null &&
+              incoming.lalamoveStatus!.trim().isNotEmpty)
+          ? incoming.lalamoveStatus
+          : lalamoveStatus,
+      lalamovePriorityFee: incoming.lalamovePriorityFee > 0
+          ? incoming.lalamovePriorityFee
+          : lalamovePriorityFee,
+      scheduledDispatchAt: (isClearingDriver ||
+              incoming.status == 'ON_THE_WAY' ||
+              incoming.status == 'DELIVERED' ||
+              incoming.status == 'CANCELED')
+          ? null
+          : (incoming.scheduledDispatchAt ?? scheduledDispatchAt),
+      scheduledDispatchMode: (isClearingDriver ||
+              incoming.status == 'ON_THE_WAY' ||
+              incoming.status == 'DELIVERED' ||
+              incoming.status == 'CANCELED')
+          ? null
+          : ((incoming.scheduledDispatchMode != null &&
+                  incoming.scheduledDispatchMode!.trim().isNotEmpty)
+              ? incoming.scheduledDispatchMode
+              : scheduledDispatchMode),
+      handoverPin: (incoming.handoverPin != null && incoming.handoverPin!.trim().isNotEmpty)
+          ? incoming.handoverPin
+          : handoverPin,
+      isHandoverConfirmed: incoming.isHandoverConfirmed || isHandoverConfirmed,
+      driverLat: isClearingDriver ? null : (incoming.driverLat ?? driverLat),
+      driverLon: isClearingDriver ? null : (incoming.driverLon ?? driverLon),
+      riderAvatar: isClearingDriver ? null : (incoming.riderAvatar ?? riderAvatar),
+      paymentMethodName: incoming.paymentMethodName ?? paymentMethodName,
+      paymentMethodIconUrl: incoming.paymentMethodIconUrl ?? paymentMethodIconUrl,
+      reviseItems: incoming.reviseItems.isNotEmpty ? incoming.reviseItems : reviseItems,
+      shopDeliveryDrivers: incoming.shopDeliveryDrivers.isNotEmpty
+          ? incoming.shopDeliveryDrivers
+          : shopDeliveryDrivers,
+      queueNo: incoming.queueNo > 0 ? incoming.queueNo : queueNo,
+      createdAt: createdAt,
+      updatedAt: incoming.updatedAt,
+      paymentChannel: (incoming.paymentChannel != null &&
+              incoming.paymentChannel!.trim().isNotEmpty)
+          ? incoming.paymentChannel
+          : paymentChannel,
+      isVerified: incoming.isVerified || isVerified,
+      shopOwnerId: incoming.shopOwnerId > 0 ? incoming.shopOwnerId : shopOwnerId,
+      shopName: incoming.shopName.trim().isNotEmpty ? incoming.shopName : shopName,
+      shopLogo: (incoming.shopLogo != null && incoming.shopLogo!.trim().isNotEmpty)
+          ? incoming.shopLogo
+          : shopLogo,
+      shopAddress: incoming.shopAddress ?? shopAddress,
+      lat: incoming.lat ?? lat,
+      lon: incoming.lon ?? lon,
+      shopPhone: incoming.shopPhone ?? shopPhone,
+      customerName: mergedCustomerName,
+      customerPhone: mergedCustomerPhone,
+      customerId: incoming.customerId ?? customerId,
+      customerEmail: incoming.customerEmail ?? customerEmail,
+      customerAvatar: (incoming.customerAvatar != null &&
+              incoming.customerAvatar!.trim().isNotEmpty)
+          ? incoming.customerAvatar
+          : customerAvatar,
+      customerUsername: incoming.customerUsername ?? customerUsername,
+      shopOwnerEmail: incoming.shopOwnerEmail ?? shopOwnerEmail,
+      shopOwnerUsername: incoming.shopOwnerUsername ?? shopOwnerUsername,
+      estimatedDeliveryTime: incoming.estimatedDeliveryTime ?? estimatedDeliveryTime,
+      cancelReason: incoming.cancelReason ?? cancelReason,
+      reviseReason: incoming.reviseReason ?? reviseReason,
+      shopPaymentQrUrl: incoming.shopPaymentQrUrl ?? shopPaymentQrUrl,
+      waitingTimeMinutes: incoming.waitingTimeMinutes > 0
+          ? incoming.waitingTimeMinutes
+          : waitingTimeMinutes,
+    );
+  }
+
+  OrderModel mergeFromJson(Map<String, dynamic> json) {
+    return mergePartial(OrderModel.fromJson(json));
+  }
+
   factory OrderModel.fromJson(Map<String, dynamic> json) {
     final status = _normalizeStatus(json['status']?.toString());
     final driver = json['driver'] is Map
@@ -387,6 +612,11 @@ class OrderModel {
 
     final user = json['user'] is Map
         ? Map<String, dynamic>.from(json['user'] as Map)
+        : (json['customer'] is Map
+            ? Map<String, dynamic>.from(json['customer'] as Map)
+            : null);
+    final customerObj = json['customer'] is Map
+        ? Map<String, dynamic>.from(json['customer'] as Map)
         : null;
 
     final orderType = json['orderType']?.toString() ?? 'DELIVERY';
@@ -441,6 +671,9 @@ class OrderModel {
         buildingName: json['buildingName']?.toString(),
         floor: json['floor']?.toString(),
         note: json['note']?.toString(),
+        noteTranslated: json['noteTranslated']?.toString() ??
+            json['note_translated']?.toString() ??
+            json['translatedNote']?.toString(),
       );
     }
 
@@ -534,9 +767,28 @@ class OrderModel {
       riderPhone: driver?['phone']?.toString() ?? json['deliveryPhoneNo']?.toString() ?? json['driverPhone']?.toString(),
       vehicleNo: driver?['vehicleNo']?.toString() ?? json['deliveryCycleNo']?.toString() ?? json['riderVehicleNumber']?.toString() ?? json['driverVehiclePlate']?.toString(),
       driverId: json['driverId'] as int? ?? driver?['id'] as int?,
-      trackingUrl: json['trackingUrl']?.toString() ?? json['deliveryTrackingUrl']?.toString(),
+      trackingUrl: json['trackingUrl']?.toString() ??
+          json['deliveryTrackingUrl']?.toString() ??
+          json['shareLink']?.toString(),
       proofPhotoUrl: _resolveUrl(json['proofPhotoUrl']),
+      lalamoveOrderId: json['lalamoveOrderId']?.toString(),
       lalamoveStatus: json['lalamoveStatus']?.toString(),
+      handoverPin: json['handoverPin']?.toString(),
+      isHandoverConfirmed: json['isHandoverConfirmed'] == true,
+      driverLat: (json['driverLat'] as num?)?.toDouble() ??
+          (json['driverLocation'] is Map
+              ? (json['driverLocation']['lat'] as num?)?.toDouble()
+              : null) ??
+          (json['riderLocation'] is Map
+              ? (json['riderLocation']['lat'] as num?)?.toDouble()
+              : null),
+      driverLon: (json['driverLon'] as num?)?.toDouble() ??
+          (json['driverLocation'] is Map
+              ? (json['driverLocation']['lng'] as num?)?.toDouble()
+              : null) ??
+          (json['riderLocation'] is Map
+              ? (json['riderLocation']['lng'] as num?)?.toDouble()
+              : null),
       riderAvatar: (json['lalamoveStatus'] != null && json['lalamoveStatus'].toString().trim().isNotEmpty)
           ? _resolveUrl(json['lalamoveDriverAvatar'] ?? json['deliveryRiderAvatar'] ?? json['riderAvatar'])
           : _resolveUrl(driver?['profileUrl'] ?? driver?['avatar'] ?? json['deliveryRiderAvatar'] ?? json['driverAvatar'] ?? json['riderAvatar']),
@@ -558,11 +810,35 @@ class OrderModel {
       lat: (json['lat'] as num?)?.toDouble(),
       lon: (json['lon'] as num?)?.toDouble(),
       shopPhone: json['shopPhone']?.toString(),
-      customerName: json['customerName']?.toString() ?? user?['name']?.toString() ?? 'Customer',
-      customerPhone: json['customerPhone']?.toString() ?? user?['phone']?.toString() ?? '-',
-      customerId: json['customerId'] as int? ?? user?['id'] as int?,
-      customerEmail: json['customerEmail']?.toString() ?? user?['email']?.toString(),
-      customerAvatar: _resolveUrl(json['customerAvatar'] ?? user?['profileUrl']),
+      customerName: json['customerName']?.toString() ??
+          user?['name']?.toString() ??
+          customerObj?['name']?.toString() ??
+          'Customer',
+      customerPhone: json['customerPhone']?.toString() ??
+          user?['phone']?.toString() ??
+          customerObj?['phone']?.toString() ??
+          '-',
+      customerId: json['customerId'] as int? ??
+          user?['id'] as int? ??
+          customerObj?['id'] as int?,
+      customerEmail: json['customerEmail']?.toString() ??
+          user?['email']?.toString() ??
+          customerObj?['email']?.toString(),
+      customerAvatar: _resolveUrl(
+        json['customerAvatar'] ??
+            json['customerProfileUrl'] ??
+            json['customerImageUrl'] ??
+            json['customer_avatar'] ??
+            json['avatar'] ??
+            user?['profileUrl'] ??
+            user?['avatar'] ??
+            user?['avatarUrl'] ??
+            user?['imageUrl'] ??
+            customerObj?['profileUrl'] ??
+            customerObj?['avatar'] ??
+            customerObj?['avatarUrl'] ??
+            customerObj?['imageUrl'],
+      ),
       customerUsername: json['customerUsername']?.toString(),
       shopOwnerEmail: json['shopOwnerEmail']?.toString(),
       shopOwnerUsername: json['shopOwnerUsername']?.toString(),
@@ -572,8 +848,22 @@ class OrderModel {
       reviseReason: json['reviseReason']?.toString(),
       shopPaymentQrUrl: json['shopPaymentQrUrl']?.toString(),
       waitingTimeMinutes: waitingMins,
+      lalamovePriorityFee:
+          (json['lalamovePriorityFee'] as num?)?.toDouble() ??
+          (json['lalamoveTipAmount'] as num?)?.toDouble() ??
+          0.0,
+      scheduledDispatchAt: json['scheduledDispatchAt'] != null
+          ? DateTime.tryParse(json['scheduledDispatchAt'].toString())
+          : null,
+      scheduledDispatchMode: json['scheduledDispatchMode']?.toString(),
       paymentChannel: json['paymentChannel']?.toString(),
-      isVerified: json['isVerified'] == true || json['isVerified'] == 1 || json['shop']?['isVerified'] == true || json['shop']?['isVerified'] == 1,
+      isVerified:
+          json['isVerified'] == true ||
+          json['isVerified'] == 1 ||
+          json['isVerifiedShop'] == true ||
+          json['isVerifiedShop'] == 1 ||
+          json['shop']?['isVerified'] == true ||
+          json['shop']?['isVerified'] == 1,
     );
   }
 
@@ -599,7 +889,7 @@ class OrderModel {
       'PAYMENT_SLIP_REQUESTED': 'Waiting for Payment',
       'AWAITING_APPROVAL': 'Awaiting Approval',
       'PAYMENT_VERIFIED': 'Payment Verified',
-      'COOKING': 'Cooking',
+      'COOKING': 'Preparing',
       'READY_FOR_PICKUP': 'Ready for Pickup',
       'ON_THE_WAY': 'On the Way',
       'DELIVERED': 'Delivered',
@@ -636,6 +926,10 @@ class OrderModel {
   String get deliveryAddressTitle =>
       isPickupFulfillment ? 'Pickup' : 'Delivery Address';
   String get statusName {
+    if (isCodPayment && isDeliveryFulfillment) {
+      if (status == 'PENDING') return 'New COD Order';
+      if (status == 'PAYMENT_SLIP_REQUESTED') return 'COD Order Confirmed';
+    }
     if (isOmisePayment && status == 'PAYMENT_SLIP_REQUESTED') {
       return 'Awaiting Direct Payment';
     }
@@ -680,11 +974,14 @@ class OrderItemModel {
   final int menuItemId;
   final String menuItemName;
   final String? menuItemNameMm;
+  final String? menuItemNameTh;
+  final String? categoryName;
   final String? menuItemImageUrl;
   final int quantity;
   final double price;
   final String displayPrice;
   final String? specialInstructions;
+  final String? specialInstructionsTranslated;
   final String? optionsString;
   final List<OrderItemOptionModel> options;
   final OrderItemVariantModel? variant;
@@ -694,11 +991,14 @@ class OrderItemModel {
     this.menuItemId = 0,
     required this.menuItemName,
     this.menuItemNameMm,
+    this.menuItemNameTh,
+    this.categoryName,
     this.menuItemImageUrl,
     required this.quantity,
     required this.price,
     required this.displayPrice,
     this.specialInstructions,
+    this.specialInstructionsTranslated,
     this.optionsString,
     this.options = const [],
     this.variant,
@@ -707,6 +1007,10 @@ class OrderItemModel {
   factory OrderItemModel.fromJson(Map<String, dynamic> json) {
     final menuItem = json['menuItem'] is Map
         ? Map<String, dynamic>.from(json['menuItem'] as Map)
+        : null;
+
+    final category = menuItem?['category'] is Map
+        ? Map<String, dynamic>.from(menuItem!['category'] as Map)
         : null;
 
     List<OrderItemOptionModel> optionsList = [];
@@ -718,6 +1022,8 @@ class OrderItemModel {
             : null;
         return OrderItemOptionModel(
           name: menuOpt?['nameEn']?.toString() ?? '',
+          nameMm: menuOpt?['nameMm']?.toString(),
+          nameTh: menuOpt?['nameTh']?.toString(),
           displayPrice: ((o['price'] as num?)?.toDouble() ?? 0).toFormattedPrice(),
         );
       }).toList();
@@ -737,11 +1043,16 @@ class OrderItemModel {
       menuItemId: json['menuItemId'] as int? ?? menuItem?['id'] as int? ?? 0,
       menuItemName: json['menuItemName']?.toString() ?? menuItem?['nameEn']?.toString() ?? '',
       menuItemNameMm: json['menuItemNameMm']?.toString() ?? menuItem?['nameMm']?.toString(),
+      menuItemNameTh: json['menuItemNameTh']?.toString() ?? menuItem?['nameTh']?.toString(),
+      categoryName: category?['nameEn']?.toString() ?? category?['nameMm']?.toString() ?? category?['nameTh']?.toString(),
       menuItemImageUrl: _resolveUrl(json['imageUrl'] ?? json['menuItemImageUrl'] ?? menuItem?['imageUrl']),
       quantity: json['quantity'] as int? ?? 0,
       price: price,
       displayPrice: price.toFormattedPrice(),
       specialInstructions: json['specialInstructions']?.toString(),
+      specialInstructionsTranslated: json['specialInstructionsTranslated']?.toString() ??
+          json['special_instructions_translated']?.toString() ??
+          json['translatedSpecialInstructions']?.toString(),
       optionsString: json['options']?.toString(),
       options: optionsList,
       variant: variant,
@@ -759,13 +1070,22 @@ class OrderItemModel {
 
 class OrderItemOptionModel {
   final String name;
+  final String? nameMm;
+  final String? nameTh;
   final String displayPrice;
 
-  OrderItemOptionModel({required this.name, required this.displayPrice});
+  OrderItemOptionModel({
+    required this.name,
+    this.nameMm,
+    this.nameTh,
+    required this.displayPrice,
+  });
 
   factory OrderItemOptionModel.fromJson(Map<String, dynamic> json) {
     return OrderItemOptionModel(
-      name: json['name'] ?? json['optionName'] ?? '',
+      name: json['name'] ?? json['optionName'] ?? json['nameEn'] ?? '',
+      nameMm: json['nameMm']?.toString(),
+      nameTh: json['nameTh']?.toString(),
       displayPrice: (json['displayPrice']?.toString() ?? '').toFormattedPrice(),
     );
   }
@@ -807,6 +1127,7 @@ class DeliveryAddressModel {
   final String? buildingName;
   final String? floor;
   final String? note;
+  final String? noteTranslated;
 
   DeliveryAddressModel({
     required this.latitude,
@@ -816,6 +1137,7 @@ class DeliveryAddressModel {
     this.buildingName,
     this.floor,
     this.note,
+    this.noteTranslated,
   });
 
   String get streetLine {
@@ -835,6 +1157,9 @@ class DeliveryAddressModel {
       buildingName: json['buildingName']?.toString(),
       floor: json['floor']?.toString(),
       note: json['note']?.toString(),
+      noteTranslated: json['noteTranslated']?.toString() ??
+          json['note_translated']?.toString() ??
+          json['translatedNote']?.toString(),
     );
   }
 }

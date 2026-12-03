@@ -35,19 +35,24 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (type == 'CALL_INCOMING') {
-    final callId = message.data['callId'];
-    final callerName = message.data['callerName'] ?? 'Customer';
-    if (callId != null) {
-      final session = ShopCallSession();
-      session.startListening();
-      await session.showIncomingCallUI(callId: callId, callerName: callerName);
+    final callId = message.data['callId']?.toString();
+    final callerName = message.data['callerName']?.toString() ?? 'Customer';
+    final callerImageUrl = message.data['callerImageUrl']?.toString();
+    if (callId != null && callId.isNotEmpty) {
+      await ShopCallSession().showIncomingCallUI(
+        callId: callId,
+        callerName: callerName,
+        callerImageUrl: callerImageUrl,
+      );
     }
     return;
   }
 
-  if (type == 'CALL_END' || type == 'CALL_TIMEOUT') {
-    final callId = message.data['callId'];
-    if (callId != null) {
+  if (type == 'CALL_END' ||
+      type == 'CALL_TIMEOUT' ||
+      type == 'CALL_ANSWERED_ELSEWHERE') {
+    final callId = message.data['callId']?.toString();
+    if (callId != null && callId.isNotEmpty) {
       await FlutterCallkitIncoming.endCall(callId);
     } else {
       await FlutterCallkitIncoming.endAllCalls();

@@ -1,12 +1,14 @@
-import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:my_shop/features/orders/data/models/order_model.dart';
-import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import 'package:my_shop/core/localization/app_localizations.dart';
 import 'package:my_shop/core/network/websocket_service.dart';
-import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
-import 'package:my_shop/features/orders/data/services/order_service.dart';
 import 'package:my_shop/core/notifications/notification_service.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
+import 'package:my_shop/features/orders/data/models/order_model.dart';
+import 'package:my_shop/features/orders/data/services/order_service.dart';
 
 class NewOrderDialog extends StatefulWidget {
   final OrderModel order;
@@ -22,21 +24,68 @@ class NewOrderDialog extends StatefulWidget {
   State<NewOrderDialog> createState() => _NewOrderDialogState();
 }
 
-class _NewOrderDialogState extends State<NewOrderDialog> {
+class _NewOrderDialogState extends State<NewOrderDialog> with TickerProviderStateMixin {
   StreamSubscription? _wsSubscription;
+  late AnimationController _bellAnimController;
+  late Animation<double> _bellRotation;
+  late AnimationController _pulseAnimController;
+  late Animation<double> _pulseScale;
+  late Animation<double> _pulseOpacity;
+  late AnimationController _hintAnimController;
+  late Animation<double> _hintOpacity;
+  late Animation<Offset> _hintOffset;
 
   @override
   void initState() {
     super.initState();
+
+    // Ringing bell swing animation
+    _bellAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 250),
+    )..repeat(reverse: true);
+    _bellRotation = Tween<double>(begin: -0.18, end: 0.18).animate(
+      CurvedAnimation(parent: _bellAnimController, curve: Curves.easeInOut),
+    );
+
+    // Glowing radar wave pulse animation
+    _pulseAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat();
+    _pulseScale = Tween<double>(begin: 1.0, end: 1.6).animate(
+      CurvedAnimation(parent: _pulseAnimController, curve: Curves.easeOut),
+    );
+    _pulseOpacity = Tween<double>(begin: 0.6, end: 0.0).animate(
+      CurvedAnimation(parent: _pulseAnimController, curve: Curves.easeOut),
+    );
+
+    // Subtle breathing & floating animation for tap hint
+    _hintAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+    _hintOpacity = Tween<double>(begin: 0.55, end: 1.0).animate(
+      CurvedAnimation(parent: _hintAnimController, curve: Curves.easeInOut),
+    );
+    _hintOffset = Tween<Offset>(
+      begin: const Offset(0, 0),
+      end: const Offset(0, 4),
+    ).animate(
+      CurvedAnimation(parent: _hintAnimController, curve: Curves.easeInOut),
+    );
+
+    // WebSocket auto-dismiss when acknowledged or cancelled from another screen
     _wsSubscription = WebSocketService().orderUpdates.listen((event) {
       final orderId = event['orderId']?.toString() ?? event['order']?['id']?.toString();
       final status = event['order']?['status']?.toString() ?? event['status']?.toString();
       final type = event['type']?.toString();
-      
+
       if (orderId == widget.order.id.toString()) {
         if (type == 'ORDER_ACKNOWLEDGED' || status?.toUpperCase() == 'CANCELED') {
           if (mounted) {
             NotificationService.stopGlobalAlert();
+            OrderAlertSoundManager.instance.stopAlert();
             NotificationService().cancelNotification(99999);
             Navigator.of(context).maybePop();
           }
@@ -48,236 +97,26 @@ class _NewOrderDialogState extends State<NewOrderDialog> {
   @override
   void dispose() {
     _wsSubscription?.cancel();
+    _bellAnimController.dispose();
+    _pulseAnimController.dispose();
+    _hintAnimController.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-      clipBehavior: Clip.antiAlias,
-      insetPadding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.topCenter,
-            children: [
-              Container(
-                height: 110,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Color(0xFFF06292), Color(0xFFFF8A65)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                ),
-                child: Opacity(
-                  opacity: 0.15,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: List.generate(3, (i) => Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: List.generate(8, (j) => Padding(
-                        padding: const EdgeInsets.all(8.0),
-                        child: Icon(
-                          _getFoodIcon(i * 8 + j),
-                          color: Theme.of(context).cardColor,
-                          size: 20,
-                        ),
-                      )),
-                    )),
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: -35,
-                child: Container(
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).cardColor,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 15,
-                        offset: const Offset(0, 5),
-                      ),
-                    ],
-                  ),
-                  child: Center(
-                    child: _RingingBell(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: 45),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Column(
-              children: [
-                Text(
-                  'New Order Received!',
-                  textAlign: TextAlign.center,
-                  style: GoogleFonts.poppins(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  '#${widget.order.lastOrderNo}',
-                  style: GoogleFonts.poppins(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: Theme.of(context).textTheme.bodyMedium?.color,
-                  ),
-                ),
-                SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      'Just now',
-                      style: GoogleFonts.poppins(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: (Theme.of(context).brightness == Brightness.dark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
-                      ),
-                    ),
-                    SizedBox(width: 8),
-                    Container(
-                      width: 4,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Color(0xFFCBD5E1),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    SizedBox(width: 8),
-                    Icon(
-                      widget.order.isDeliveryFulfillment
-                          ? PhosphorIconsRegular.moped
-                          : PhosphorIconsRegular.shoppingBag,
-                      size: 16,
-                      color: Theme.of(context).textTheme.bodySmall?.color,
-                    ),
-                    SizedBox(width: 4),
-                    Text(
-                      widget.order.isDeliveryFulfillment ? 'Delivery' : 'Pickup',
-                      style: GoogleFonts.poppins(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                        color: Theme.of(context).textTheme.bodySmall?.color,
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 24),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: MediaQuery.of(context).size.height * 0.25,
-                  ),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    itemCount: widget.order.items.length,
-                    itemBuilder: (context, index) {
-                      final item = widget.order.items[index];
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: 20,
-                              child: Text(
-                                '${item.quantity}',
-                                style: GoogleFonts.poppins(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  color: Theme.of(context).textTheme.bodySmall?.color,
-                                ),
-                              ),
-                            ),
-                            SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                item.displayName,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                                ),
-                              ),
-                            ),
-                            SizedBox(width: 12),
-                            Text(
-                              item.displayPrice,
-                              style: GoogleFonts.poppins(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w500,
-                                color: Theme.of(context).textTheme.bodyMedium?.color,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Divider(color: Theme.of(context).dividerColor.withValues(alpha: 0.3), thickness: 1.5),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        widget.order.deliveryType == 'NORMAL' 
-                            ? 'Est Total' 
-                            : 'Total',
-                        style: GoogleFonts.poppins(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      widget.order.displayTotalAmount,
-                      style: GoogleFonts.poppins(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(0xFFED3973),
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 24),
-                PrimaryGradientButton(
-                  onPressed: () {
-                    OrderService().acknowledgeOrder(widget.order.id.toString());
-                    widget.onViewOrder();
-                  },
-                  text: 'View Order',
-                  height: 56,
-                  borderRadius: 16,
-                ),
-                SizedBox(height: 24),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
+  void _dismissDialog() {
+    HapticFeedback.lightImpact();
+    OrderAlertSoundManager.instance.stopAlert();
+    OrderService().acknowledgeOrder(widget.order.id.toString());
+    if (mounted) {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  void _acceptAndViewOrder() {
+    HapticFeedback.heavyImpact();
+    OrderAlertSoundManager.instance.stopAlert();
+    OrderService().acknowledgeOrder(widget.order.id.toString());
+    widget.onViewOrder();
   }
 
   IconData _getFoodIcon(int index) {
@@ -293,50 +132,338 @@ class _NewOrderDialogState extends State<NewOrderDialog> {
     ];
     return icons[index % icons.length];
   }
-}
-
-class _RingingBell extends StatefulWidget {
-  const _RingingBell();
-
-  @override
-  State<_RingingBell> createState() => _RingingBellState();
-}
-
-class _RingingBellState extends State<_RingingBell> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 200),
-    )..repeat(reverse: true);
-
-    _animation = Tween<double>(begin: -0.15, end: 0.15).animate(_controller);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _animation,
-      builder: (context, child) {
-        return Transform.rotate(
-          angle: _animation.value,
-          child: Icon(
-            PhosphorIconsFill.bell,
-            color: Color(0xFFED3973),
-            size: 32,
+    final t = AppLocalizations.of(context);
+    final langCode = t?.locale.languageCode ?? 'en';
+    final topPadding = MediaQuery.of(context).padding.top;
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+
+    final titleText = langCode == 'my'
+        ? 'အော်ဒါအသစ် ရောက်ရှိပါသည်!'
+        : (langCode == 'th' ? 'มีคำสั่งซื้อใหม่เข้ามา!' : 'New Order Received!');
+
+    final tapHintText = langCode == 'my'
+        ? 'အော်ဒါကြည့်ရှုရန် မျက်နှာပြင်ကို နှိပ်ပါ'
+        : (langCode == 'th'
+            ? 'แตะที่ใดก็ได้เพื่อดูคำสั่งซื้อ'
+            : 'Tap anywhere to view order');
+
+    return Dialog.fullscreen(
+      backgroundColor: const Color(0xFFED3973),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _acceptAndViewOrder,
+          child: Container(
+            width: double.infinity,
+            height: double.infinity,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Color(0xFFE11D48),
+                  Color(0xFFED3973),
+                  Color(0xFFFF6B6B),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
+            child: Stack(
+              children: [
+                // 1. Food Icons Background Pattern Overlay across entire screen
+                Positioned.fill(
+                  child: Opacity(
+                    opacity: 0.12,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: List.generate(
+                        8,
+                        (i) => Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: List.generate(
+                            6,
+                            (j) => Icon(
+                              _getFoodIcon(i * 6 + j),
+                              color: Colors.white,
+                              size: 26,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                // 2. Top Dismiss (X) Button (to silence/dismiss without navigating if needed)
+                Positioned(
+                  top: topPadding + 10,
+                  right: 20,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(24),
+                    onTap: _dismissDialog,
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        PhosphorIconsBold.x,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // 3. Center Alert Presentation
+                Positioned.fill(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(28, topPadding + 50, 28, bottomPadding + 30),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Spacer(),
+
+                        // Ringing Bell Icon with animated pulse radar
+                        Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            AnimatedBuilder(
+                              animation: _pulseAnimController,
+                              builder: (context, child) {
+                                return Transform.scale(
+                                  scale: _pulseScale.value,
+                                  child: Container(
+                                    width: 104,
+                                    height: 104,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: Colors.white.withValues(alpha: _pulseOpacity.value),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                            Container(
+                              width: 92,
+                              height: 92,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.22),
+                                    blurRadius: 24,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: Center(
+                                child: AnimatedBuilder(
+                                  animation: _bellRotation,
+                                  builder: (context, child) {
+                                    return Transform.rotate(
+                                      angle: _bellRotation.value,
+                                      child: const Icon(
+                                        PhosphorIconsFill.bellRinging,
+                                        color: Color(0xFFED3973),
+                                        size: 46,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 26),
+
+                        // Title Text
+                        Text(
+                          titleText,
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.poppins(
+                            fontSize: 27,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            letterSpacing: -0.4,
+                            shadows: [
+                              Shadow(
+                                color: Colors.black.withValues(alpha: 0.25),
+                                offset: const Offset(0, 2),
+                                blurRadius: 8,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+
+                        // Order Quick Summary (Items count • Total price)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${widget.order.items.length} ${widget.order.items.length > 1 ? "items" : "item"}',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white.withValues(alpha: 0.9),
+                                ),
+                              ),
+                              Container(
+                                margin: const EdgeInsets.symmetric(horizontal: 12),
+                                width: 4,
+                                height: 4,
+                                decoration: const BoxDecoration(
+                                  color: Colors.white70,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              Text(
+                                widget.order.displayTotalAmount,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 23,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Badges Row (Fulfillment, Payment)
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            // Fulfillment
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.22),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    widget.order.isDeliveryFulfillment
+                                        ? PhosphorIconsFill.moped
+                                        : PhosphorIconsFill.shoppingBag,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    widget.order.isDeliveryFulfillment ? 'Delivery' : 'Pickup',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+
+                            // Payment
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: widget.order.isCodPayment
+                                    ? const Color(0xFF10B981)
+                                    : Colors.white.withValues(alpha: 0.25),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    widget.order.isCodPayment
+                                        ? PhosphorIconsFill.money
+                                        : PhosphorIconsFill.creditCard,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    widget.order.isCodPayment ? 'Cash on Delivery' : 'Direct Payment',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const Spacer(),
+
+                        // 4. Animated "Tap anywhere to view order" (Soft floating & breathing hint, no button style)
+                        AnimatedBuilder(
+                          animation: _hintAnimController,
+                          builder: (context, child) {
+                            return Transform.translate(
+                              offset: _hintOffset.value,
+                              child: Opacity(
+                                opacity: _hintOpacity.value,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      PhosphorIconsRegular.handTap,
+                                      color: Colors.white,
+                                      size: 19,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      tapHintText,
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: Colors.white,
+                                        letterSpacing: 0.3,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Icon(
+                                      PhosphorIconsBold.caretRight,
+                                      color: Colors.white,
+                                      size: 14,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

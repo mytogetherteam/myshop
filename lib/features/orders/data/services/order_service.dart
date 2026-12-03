@@ -335,6 +335,9 @@ class OrderService {
     String orderId, {
     String provider = 'LALAMOVE',
     int? driverId,
+    int? scheduleMinutes,
+    String? scheduleAt,
+    bool? preserveStatus,
   }) async {
     try {
       final response = await ApiClient().dio.post(
@@ -342,6 +345,9 @@ class OrderService {
         data: {
           'provider': provider,
           if (driverId != null) 'driverId': driverId,
+          if (scheduleMinutes != null) 'scheduleMinutes': scheduleMinutes,
+          if (scheduleAt != null && scheduleAt.isNotEmpty) 'scheduleAt': scheduleAt,
+          if (preserveStatus != null) 'preserveStatus': preserveStatus,
         },
       );
       if (response.statusCode != null &&
@@ -397,6 +403,39 @@ class OrderService {
     }
   }
 
+  Future<Map<String, dynamic>> addDeliveryTip(
+    String orderId,
+    int tipAmount,
+  ) async {
+    try {
+      final response = await ApiClient().dio.post(
+        '$_ordersPath/$orderId/delivery/tip',
+        data: {'tipAmount': tipAmount},
+      );
+      if (response.statusCode != null &&
+          response.statusCode! >= 200 &&
+          response.statusCode! < 300) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+      return {'success': false, 'message': 'Failed to add priority tip'};
+    } on DioException catch (e) {
+      if (e.response?.data != null && e.response?.data is Map) {
+        return Map<String, dynamic>.from(e.response!.data as Map);
+      }
+      final error = ApiHelper.handleError(
+        e,
+        context: 'OrderService.addDeliveryTip',
+      );
+      return {'success': false, 'message': error.message};
+    } catch (e) {
+      final error = ApiHelper.handleError(
+        e,
+        context: 'OrderService.addDeliveryTip',
+      );
+      return {'success': false, 'message': error.message};
+    }
+  }
+
   Future<List<Map<String, dynamic>>> getDeliveryProviders() async {
     try {
       final response = await ApiClient().dio.get('$_ordersPath/delivery-providers');
@@ -414,7 +453,7 @@ class OrderService {
   Future<Map<String, dynamic>> dispatchLalamove(String orderId) async {
     try {
       final response = await ApiClient().dio.post(
-        '\$_ordersPath/\$orderId/dispatch-lalamove',
+        '$_ordersPath/$orderId/dispatch-lalamove',
       );
       if (response.statusCode != null &&
           response.statusCode! >= 200 &&
@@ -430,11 +469,11 @@ class OrderService {
         e,
         context: 'OrderService.dispatchLalamove',
       );
-      return  {'success': false, 'message': error.message};
+      return {'success': false, 'message': error.message};
     } catch (e) {
       final error = ApiHelper.handleError(
         e,
-        context: 'OrderSevice.dispatchLalamove',
+        context: 'OrderService.dispatchLalamove',
       );
       return {'success': false, 'message': error.message};
     }
@@ -491,5 +530,32 @@ class OrderService {
   Future<bool> updateOrderStatus(String orderId, String status) async {
     final result = await updateStatus(orderId, status: status);
     return result['success'] == true;
+  }
+
+  /// Translate customer kitchen note or item instructions between Myanmar and Thai
+  Future<Map<String, dynamic>> translateKitchenNote(
+    String text, {
+    int? orderId,
+  }) async {
+    final raw = text.trim();
+    if (raw.isEmpty) {
+      return {'success': true, 'translated': '', 'sourceLang': 'en', 'targetLang': 'th'};
+    }
+    try {
+      final res = await ApiClient().dio.post(
+        '/translate-note',
+        data: {'text': raw, if (orderId != null) 'orderId': orderId},
+      );
+      if (res.data is Map) {
+        final body = Map<String, dynamic>.from(res.data as Map);
+        if (body['data'] is Map) {
+          return Map<String, dynamic>.from(body['data'] as Map);
+        }
+        return body;
+      }
+      return {'success': true, 'translated': raw, 'sourceLang': 'en', 'targetLang': 'th'};
+    } catch (_) {
+      return {'success': false, 'translated': raw, 'sourceLang': 'en', 'targetLang': 'th'};
+    }
   }
 }

@@ -1,4 +1,4 @@
-﻿package com.mytogether.myshop
+package com.mytogether.myshop
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -22,6 +22,7 @@ class ActiveCallService : Service() {
         const val ACTION_END_CALL = "com.mytogether.myshop.ACTION_END_CALL"
 
         var isRunning    = false
+        var onEndCallFromNotification: (() -> Unit)? = null
         private var callerName   = "Ongoing Call"
         private var callBaseTime = 0L
     }
@@ -33,13 +34,21 @@ class ActiveCallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_END_CALL) {
+            onEndCallFromNotification?.invoke()
             stopSelf()
             return START_NOT_STICKY
         }
 
         callerName   = intent?.getStringExtra("callerName") ?: "Ongoing Call"
-        val baseTime = intent?.getLongExtra("baseTime", 0L) ?: 0L
-        callBaseTime = if (baseTime > 0) baseTime else SystemClock.elapsedRealtime()
+        val rawBaseTime = intent?.getLongExtra("baseTime", 0L) ?: 0L
+        callBaseTime = when {
+            rawBaseTime <= 0L -> SystemClock.elapsedRealtime()
+            rawBaseTime > 1_000_000_000_000L -> {
+                val delta = (System.currentTimeMillis() - rawBaseTime).coerceAtLeast(0L)
+                SystemClock.elapsedRealtime() - delta
+            }
+            else -> rawBaseTime
+        }
 
         if (!isRunning) {
             isRunning = true

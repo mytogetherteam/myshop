@@ -48,6 +48,13 @@ app.*.map.json
 android/app/key.properties
 android/app/*.jks
 android/app/*.keystore
+*.pem
+*.key
+
+# Environment variables — NEVER commit these
+.env
+.env.*
+!.env.example
 
 # Vercel deployment artifacts
 /dist/

@@ -11,6 +11,8 @@ import 'core/theme/theme_service.dart';
 import 'package:upgrader/upgrader.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:my_shop/features/auth/data/services/auth_service.dart';
+import 'package:my_shop/features/call/presentation/floating_call_banner.dart';
+import 'package:my_shop/features/orders/presentation/widgets/lalamove_delivery_top_banner.dart';
 
 class App extends StatefulWidget {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -26,6 +28,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LalamoveDeliveryBannerController.instance.start();
   }
 
   @override
@@ -88,7 +91,24 @@ class _AppState extends State<App> with WidgetsBindingObserver {
                   onTap: () {
                     FocusManager.instance.primaryFocus?.unfocus();
                   },
-                  child: child,
+                  child: Stack(
+                    textDirection: TextDirection.ltr,
+                    children: [
+                      child ?? const SizedBox.shrink(),
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: ShopFloatingCallBanner(),
+                      ),
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: LalamoveDeliveryTopBanner(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );

@@ -37,6 +37,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   google_fonts: ^8.1.0
   phosphoricons_flutter: ^1.0.0
+  google_maps_flutter: ^2.15.0
   cached_network_image: ^3.4.1
   intl: ^0.20.2
   shared_preferences: ^2.5.5

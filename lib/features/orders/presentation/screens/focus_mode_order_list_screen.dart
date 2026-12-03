@@ -84,8 +84,8 @@ class _FocusModeOrderListScreenState extends State<FocusModeOrderListScreen>
     ),
     FocusStageItem(
       key: 'PREPARING',
-      title: 'In Kitchen',
-      subtitle: 'Cooking',
+      title: 'Preparing',
+      subtitle: 'In Progress',
       icon: PhosphorIconsFill.cookingPot,
       primaryColor: Color(0xFFF97316),
     ),
@@ -160,7 +160,11 @@ class _FocusModeOrderListScreenState extends State<FocusModeOrderListScreen>
       if (!mounted) return;
       if (event['order'] != null) {
         try {
-          final order = OrderModel.fromJson(event['order']);
+          final orderMap = event['order'] is Map
+              ? Map<String, dynamic>.from(event['order'] as Map)
+              : null;
+          if (orderMap?['eventType'] == 'DRIVER_LOCATION') return;
+          final order = OrderModel.fromJson(orderMap ?? event['order']);
           _orderUpdatesController.add(order);
 
           final status = order.status.toUpperCase();

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import 'package:my_shop/core/localization/app_localizations.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 
 class StatusProgressIndicator extends StatefulWidget {
@@ -54,9 +55,9 @@ class _StatusProgressIndicatorState extends State<StatusProgressIndicator> with 
       case 'REVISED':
       case 'PAYMENT_PENDING':
       case 'PAYMENT_SLIP_REQUESTED':
-      case 'PAYMENT_VERIFIED':
         activeStep = 0;
         break;
+      case 'PAYMENT_VERIFIED':
       case 'COOKING':
         activeStep = 1;
         break;
@@ -77,20 +78,21 @@ class _StatusProgressIndicatorState extends State<StatusProgressIndicator> with 
         break;
     }
 
+    final t = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildStep(0, activeStep, PhosphorIconsRegular.receipt, PhosphorIconsFill.receipt, 'New'),
+          _buildStep(0, activeStep, PhosphorIconsRegular.receipt, PhosphorIconsFill.receipt, t?.translate('step_new') ?? 'New'),
           _buildLine(0, activeStep, terminalStatus: 'DELIVERED'),
-          _buildStep(1, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, 'Cooking'),
+          _buildStep(1, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, t?.translate('step_preparing') ?? 'Preparing'),
           _buildLine(1, activeStep, terminalStatus: 'DELIVERED'),
-          _buildStep(2, activeStep, PhosphorIconsRegular.package, PhosphorIconsFill.package, 'Ready'),
+          _buildStep(2, activeStep, PhosphorIconsRegular.package, PhosphorIconsFill.package, t?.translate('step_ready') ?? 'Ready'),
           _buildLine(2, activeStep, terminalStatus: 'DELIVERED'),
-          _buildStep(3, activeStep, PhosphorIconsRegular.moped, PhosphorIconsFill.moped, 'On way'),
+          _buildStep(3, activeStep, PhosphorIconsRegular.moped, PhosphorIconsFill.moped, t?.translate('step_on_way') ?? 'On way'),
           _buildLine(3, activeStep, terminalStatus: 'DELIVERED'),
-          _buildStep(4, activeStep, PhosphorIconsRegular.houseLine, PhosphorIconsFill.houseLine, 'Done'),
+          _buildStep(4, activeStep, PhosphorIconsRegular.houseLine, PhosphorIconsFill.houseLine, t?.translate('step_done') ?? 'Done'),
         ],
       ),
     );
@@ -122,20 +124,21 @@ class _StatusProgressIndicatorState extends State<StatusProgressIndicator> with 
         break;
     }
 
+    final t = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildStep(0, activeStep, PhosphorIconsRegular.check, PhosphorIconsFill.check, 'New'),
+          _buildStep(0, activeStep, PhosphorIconsRegular.check, PhosphorIconsFill.check, t?.translate('step_new') ?? 'New'),
           _buildLine(0, activeStep, terminalStatus: 'PICKED_UP'),
-          _buildStep(1, activeStep, PhosphorIconsRegular.wallet, PhosphorIconsFill.wallet, 'Payment'),
+          _buildStep(1, activeStep, PhosphorIconsRegular.wallet, PhosphorIconsFill.wallet, t?.translate('step_payment') ?? 'Payment'),
           _buildLine(1, activeStep, terminalStatus: 'PICKED_UP'),
-          _buildStep(2, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, 'Preparing'),
+          _buildStep(2, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, t?.translate('step_preparing') ?? 'Preparing'),
           _buildLine(2, activeStep, terminalStatus: 'PICKED_UP'),
-          _buildStep(3, activeStep, PhosphorIconsRegular.shoppingBag, PhosphorIconsFill.shoppingBag, 'Ready'),
+          _buildStep(3, activeStep, PhosphorIconsRegular.shoppingBag, PhosphorIconsFill.shoppingBag, t?.translate('step_ready') ?? 'Ready'),
           _buildLine(3, activeStep, terminalStatus: 'PICKED_UP'),
-          _buildStep(4, activeStep, PhosphorIconsRegular.checkCircle, PhosphorIconsFill.checkCircle, 'Picked up'),
+          _buildStep(4, activeStep, PhosphorIconsRegular.checkCircle, PhosphorIconsFill.checkCircle, t?.translate('tab_picked_up') ?? 'Picked up'),
         ],
       ),
     );
@@ -168,20 +171,21 @@ class _StatusProgressIndicatorState extends State<StatusProgressIndicator> with 
         break;
     }
 
+    final t = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildStep(0, activeStep, PhosphorIconsRegular.check, PhosphorIconsFill.check, 'New'),
+          _buildStep(0, activeStep, PhosphorIconsRegular.check, PhosphorIconsFill.check, t?.translate('step_new') ?? 'New'),
           _buildLine(0, activeStep),
-          _buildStep(1, activeStep, PhosphorIconsRegular.wallet, PhosphorIconsFill.wallet, 'Payment'),
+          _buildStep(1, activeStep, PhosphorIconsRegular.wallet, PhosphorIconsFill.wallet, t?.translate('step_payment') ?? 'Payment'),
           _buildLine(1, activeStep),
-          _buildStep(2, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, 'Cooking'),
+          _buildStep(2, activeStep, PhosphorIconsRegular.cookingPot, PhosphorIconsFill.cookingPot, t?.translate('step_preparing') ?? 'Preparing'),
           _buildLine(2, activeStep),
-          _buildStep(3, activeStep, PhosphorIconsRegular.moped, PhosphorIconsFill.moped, 'On way'),
+          _buildStep(3, activeStep, PhosphorIconsRegular.moped, PhosphorIconsFill.moped, t?.translate('step_on_way') ?? 'On way'),
           _buildLine(3, activeStep),
-          _buildStep(4, activeStep, PhosphorIconsRegular.houseLine, PhosphorIconsFill.houseLine, 'Done'),
+          _buildStep(4, activeStep, PhosphorIconsRegular.houseLine, PhosphorIconsFill.houseLine, t?.translate('step_done') ?? 'Done'),
         ],
       ),
     );

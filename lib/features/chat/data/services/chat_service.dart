@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:my_shop/core/network/api_client.dart';
 import 'package:my_shop/core/network/api_helper.dart';
 import 'package:my_shop/features/chat/data/models/chat_model.dart';
+import 'package:my_shop/features/chat/data/models/chat_translation_model.dart';
 import 'package:path/path.dart' as p;
 
 /// REST client for the backend `shop/chat` endpoints.
@@ -308,6 +309,30 @@ class ChatService {
     } catch (e) {
       ApiHelper.handleError(e, context: 'ChatService.deleteMessage');
       return false;
+    }
+  }
+
+  /// Translate a chat message into 3 languages (English, Myanmar, Thai).
+  Future<ChatTranslationResult?> translateMessage(String text) async {
+    try {
+      final response = await _dio.post(
+        '$_basePath/translate',
+        data: {'text': text},
+      );
+      final body = _body(response);
+      if (body != null && body['success'] == true && body['data'] is Map) {
+        return ChatTranslationResult.fromJson(
+          (body['data'] as Map).cast<String, dynamic>(),
+        );
+      }
+      if (response.data is Map) {
+        final data = (response.data as Map).cast<String, dynamic>();
+        return ChatTranslationResult.fromJson(data);
+      }
+      return null;
+    } catch (e) {
+      ApiHelper.handleError(e, context: 'ChatService.translateMessage');
+      return null;
     }
   }
 }

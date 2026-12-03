@@ -23,6 +23,7 @@ import 'package:my_shop/app.dart';
 import 'package:my_shop/features/call/data/shop_call_session.dart';
 
 import 'package:my_shop/features/call/presentation/active_call_screen.dart';
+import 'package:my_shop/features/call/presentation/incoming_call_screen.dart';
 import 'package:my_shop/core/presentation/widgets/app_bar_title_with_logo.dart';
 import 'package:my_shop/core/utils/app_logger.dart';
 import 'dart:async';
@@ -30,6 +31,7 @@ import 'package:my_shop/core/localization/app_localizations.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
 import 'package:my_shop/core/notifications/notification_service.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/data/services/storage_service.dart';
 import 'package:my_shop/features/orders/data/services/order_service.dart';
@@ -85,7 +87,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   @override
   void initState() {
     super.initState();
+    OrderAlertSoundManager.instance.init();
     _currentIndex = widget.initialIndex;
+    while (_visited.length < _activeTabs.length) {
+      _visited.add(false);
+    }
     if (_currentIndex < _visited.length) {
       _visited[_currentIndex] = true;
     }
@@ -112,8 +118,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     // and the stream listener is active before any events can arrive).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       WebSocketService().connect();
-      ShopCallSession().startListening();
-      ShopCallSession().onCallAcceptedFromOS = (callId, callerName, callerImageUrl) {
+      final callSession = ShopCallSession();
+      callSession.startListening();
+      callSession.onCallAcceptedFromOS = (callId, callerName, callerImageUrl) {
+        if (ActiveCallScreen.isVisibleNotifier.value) return;
         final currentContext = App.navigatorKey.currentContext;
         if (currentContext != null) {
           Navigator.of(currentContext).push(
@@ -126,6 +134,21 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           );
         }
       };
+      callSession.onShowIncomingScreen = (callId, callerName, callerImageUrl) {
+        final currentContext = App.navigatorKey.currentContext;
+        if (currentContext != null) {
+          Navigator.of(currentContext).push(
+            MaterialPageRoute(
+              builder: (_) => IncomingCallScreen(
+                callId: callId,
+                callerName: callerName,
+                callerImageUrl: callerImageUrl,
+              ),
+            ),
+          );
+        }
+      };
+      callSession.checkAndRestoreActiveCall();
       _checkMissedOrders();
     });
 
@@ -160,11 +183,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   }
 
   /// Called when the app returns from background (minimize, screen-off, etc.).
-  /// Re-establishes the WebSocket and does a full re-sync so both devices
-  /// always reflect the latest order state even after missing WS events.
+  /// Re-establishes the WebSocket and does a full re-sync, without tearing down
+  /// an already-connected socket while a voice call is in progress.
   Future<void> _onAppResumed() async {
     AppLogger.realtime('[Lifecycle] App resumed — reconnecting WS & syncing orders');
-    await WebSocketService().connect(force: true);
+    if (ShopCallSession().state.value == ShopCallState.idle ||
+        !WebSocketService().isConnected) {
+      await WebSocketService().connect(force: true);
+    }
     if (mounted) {
       _loadUserInfo();
       _ordersKey.currentState?.refresh();
@@ -176,12 +202,20 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   void _returnToOrdersTab(String status) {
     final orderIdx = _activeTabs.indexOf(MainTab.order);
-    if (orderIdx != -1 && _currentIndex != orderIdx) {
-      setState(() => _currentIndex = orderIdx);
+    if (orderIdx != -1) {
+      setState(() {
+        _currentIndex = orderIdx;
+        if (orderIdx < _visited.length) {
+          _visited[orderIdx] = true;
+        }
+      });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ordersKey.currentState?.refresh();
-      _ordersKey.currentState?.switchToStatus(status);
+      final trimmed = status.trim().toUpperCase();
+      if (trimmed.isNotEmpty && trimmed != 'DASHBOARD') {
+        _ordersKey.currentState?.switchToStatus(status);
+      }
     });
   }
 
@@ -437,40 +471,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         return; // User just clicked notification, skip duplicate sound
       }
 
-      try {
-        _alertAudioPlayer?.stop();
-        _alertAudioPlayer?.dispose();
-        _alertAudioPlayer = AudioPlayer();
-        await _alertAudioPlayer?.setReleaseMode(ReleaseMode.loop);
-        await _alertAudioPlayer?.play(AssetSource('alert/alert.mp3'));
-        _startVibrationLoop();
-      } catch (e) {
-        AppLogger.realtime('Audio play error: $e');
-      }
+      await OrderAlertSoundManager.instance.playNewOrderAlert();
     }
   }
 
-  void _startVibrationLoop() {
-    _stopVibrationLoop();
-    _vibrationTimer = Timer.periodic(const Duration(seconds: 2), (timer) async {
-      if (await Vibration.hasVibrator() == true) {
-        Vibration.vibrate(duration: 1000);
-      }
-    });
-  }
-
-  void _stopVibrationLoop() {
-    _vibrationTimer?.cancel();
-    _vibrationTimer = null;
-    Vibration.cancel();
-  }
-
   void _stopAlertSound() {
-    _alertAudioPlayer?.stop();
-    _alertAudioPlayer?.dispose();
-    _alertAudioPlayer = null;
-    _stopVibrationLoop();
-    NotificationService().cancelNotification(99999);
+    OrderAlertSoundManager.instance.stopAlert();
   }
 
   void _setupWebSocketListener() {
@@ -522,8 +528,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
           if (isTwoMinWarning) {
             AppLogger.realtime('MainNavigation: triggering OrderWarningDialog (2-min)');
-            HapticFeedback.vibrate();
-            _playAlertSoundIfNotViewing(orderData.id.toString());
+            OrderAlertSoundManager.instance.playWarningAlert();
             await showDialog(
               context: context,
               barrierDismissible: false,
@@ -540,41 +545,63 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           } else if (status == 'PENDING' ||
               status == 'NEW' ||
               event['type'] == 'NEW_ORDER') {
-            AppLogger.realtime('MainNavigation: triggering NewOrderDialog');
+            AppLogger.realtime('MainNavigation: triggering NewOrderDialog (Fullscreen)');
             HapticFeedback.heavyImpact();
             _playAlertSoundIfNotViewing(orderData.id.toString());
             _isIncomingOrderDialogOpen = true;
-            await showDialog(
+            await showGeneralDialog(
               context: context,
               barrierDismissible: false,
-              builder: (context) => NewOrderDialog(
+              barrierLabel: 'NewOrderDialog',
+              transitionDuration: const Duration(milliseconds: 280),
+              pageBuilder: (dialogContext, anim1, anim2) => NewOrderDialog(
                 order: orderData,
                 onViewOrder: () {
-                  Navigator.pop(context);
+                  Navigator.pop(dialogContext);
                   _navigateToOrderDetail(orderData);
                 },
               ),
+              transitionBuilder: (context, anim1, anim2, child) {
+                return SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.08),
+                    end: Offset.zero,
+                  ).animate(CurvedAnimation(parent: anim1, curve: Curves.easeOutCubic)),
+                  child: FadeTransition(opacity: anim1, child: child),
+                );
+              },
             );
             _isIncomingOrderDialogOpen = false;
             _stopAlertSound();
           } else if (status == 'CANCELED') {
-            AppLogger.realtime('MainNavigation: triggering OrderCancelledDialog');
+            AppLogger.realtime('MainNavigation: triggering OrderCancelledDialog (Fullscreen)');
             _stopAlertSound();
-            HapticFeedback.vibrate();
+            OrderAlertSoundManager.instance.playOrderCancelledAlert();
             // Close any currently open dialog (e.g. NewOrderDialog)
             if (_isIncomingOrderDialogOpen && Navigator.canPop(context)) {
               Navigator.pop(context);
             }
-            await showDialog(
+            await showGeneralDialog(
               context: context,
               barrierDismissible: false,
-              builder: (context) => OrderCancelledDialog(
+              barrierLabel: 'OrderCancelledDialog',
+              transitionDuration: const Duration(milliseconds: 280),
+              pageBuilder: (dialogContext, anim1, anim2) => OrderCancelledDialog(
                 order: orderData,
                 onViewOrder: () {
-                  Navigator.pop(context);
+                  Navigator.pop(dialogContext);
                   _navigateToOrderDetail(orderData);
                 },
               ),
+              transitionBuilder: (context, anim1, anim2, child) {
+                return SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.08),
+                    end: Offset.zero,
+                  ).animate(CurvedAnimation(parent: anim1, curve: Curves.easeOutCubic)),
+                  child: FadeTransition(opacity: anim1, child: child),
+                );
+              },
             );
           } else if (msg != null && msg.trim().isNotEmpty) {
             // Generic warning for other status updates with messages
@@ -642,11 +669,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
     if (result != null && result is String) {
       final orderIdx = _activeTabs.indexOf(MainTab.order);
-      if (orderIdx != -1 && _currentIndex != orderIdx) {
-        setState(() => _currentIndex = orderIdx);
+      if (orderIdx != -1) {
+        setState(() {
+          _currentIndex = orderIdx;
+          if (orderIdx < _visited.length) {
+            _visited[orderIdx] = true;
+          }
+        });
       }
       // Wait for build if we just switched tab
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        _ordersKey.currentState?.refresh();
         _ordersKey.currentState?.switchToStatus(result);
       });
     }
@@ -931,59 +964,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     }
   }
 
-  Widget _buildFocusModeButton(BuildContext context) {
-    if (_shopProfile?.isVerified != true) {
-      return const SizedBox.shrink();
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: () {
-          final orderIdx = _activeTabs.indexOf(MainTab.order);
-          if (orderIdx != -1) {
-            setState(() {
-              _currentIndex = orderIdx;
-              if (orderIdx < _visited.length) _visited[orderIdx] = true;
-            });
-            _ordersKey.currentState?.refreshAll();
-          }
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFFF97316), Color(0xFFEF4444)],
-            ),
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFFF97316).withValues(alpha: 0.35),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const PhosphorIcon(PhosphorIconsFill.lightning, size: 14, color: Colors.white),
-              const SizedBox(width: 4),
-              Text(
-                'Focus',
-                style: GoogleFonts.poppins(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context);
@@ -1005,19 +985,22 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 title: _getAppBarTitle(currentTab, t),
                 fontSize: 17,
               ),
-              actions: [
-                if (_shopProfile?.isVerified == true && currentTab != MainTab.order)
-                  _buildFocusModeButton(context),
-                const NotificationBadgeIcon(),
-                const SizedBox(width: 8),
+              actions: const [
+                NotificationBadgeIcon(),
+                SizedBox(width: 8),
               ],
             ),
       body: IndexedStack(
-        index: _currentIndex,
+        index: _currentIndex.clamp(0, activeTabs.length - 1),
         children: activeTabs.asMap().entries.map((entry) {
           final int idx = entry.key;
           final MainTab tab = entry.value;
-          return _visited[idx] ? _pageInstances[tab]! : const SizedBox.shrink();
+          final bool isCurrent = idx == _currentIndex;
+          if (isCurrent && idx < _visited.length) {
+            _visited[idx] = true;
+          }
+          final bool shouldRender = (idx < _visited.length && _visited[idx]) || isCurrent;
+          return shouldRender ? _pageInstances[tab]! : const SizedBox.shrink();
         }).toList(),
       ),
 

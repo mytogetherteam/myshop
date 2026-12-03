@@ -19,23 +19,21 @@ class StorageService {
 
   static final StorageService instance = StorageService._();
 
-  late final FlutterSecureStorage _secureStorage;
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
+    aOptions: AndroidOptions(resetOnError: true),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.first_unlock_this_device,
+    ),
+  );
   SharedPreferences? _prefs;
-  bool _initialized = false;
+  Future<void>? _initFuture;
 
   StorageService._();
 
-  Future<void> _ensureInitialized() async {
-    if (!_initialized) {
-      _secureStorage = const FlutterSecureStorage(
-        aOptions: AndroidOptions(resetOnError: true),
-        iOptions: IOSOptions(
-          accessibility: KeychainAccessibility.first_unlock_this_device,
-        ),
-      );
+  Future<void> _ensureInitialized() {
+    return _initFuture ??= () async {
       _prefs = await SharedPreferences.getInstance();
-      _initialized = true;
-    }
+    }();
   }
 
   Future<void> saveTokens({

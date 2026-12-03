@@ -19,7 +19,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- WebRTC In-App Call: Microphone -->
+    <!-- WebRTC In-App Call: Microphone & CallKit -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
@@ -30,6 +31,11 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:extractNativeLibs="false">
+
+        <!-- Google Maps API Key for In-App Delivery Maps -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="AIzaSyDDp0l6jJqFbpSzfX7tBN2nsFkSY9x_5RU" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -79,6 +85,18 @@
         <activity
             android:name="com.yalantis.ucrop.UCropActivity"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
+
+        <!-- Override CallkitNotificationService to prevent background microphone FGS crash on Android 14+ -->
+        <service
+            android:name="com.hiennv.flutter_callkit_incoming.CallkitNotificationService"
+            android:exported="true"
+            android:foregroundServiceType="phoneCall"
+            tools:replace="android:foregroundServiceType,android:exported" />
+
+        <service
+            android:name=".ActiveCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|phoneCall" />
 
         <!-- Background service for order alerts
              Android 15: dataSync cannot start from BOOT_COMPLETED.

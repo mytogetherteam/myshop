@@ -12,8 +12,6 @@ import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_switch.dart';
 import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
-import 'package:audioplayers/audioplayers.dart';
-import 'package:vibration/vibration.dart';
 import 'edit_shop_profile_page.dart';
 import 'operating_hours_page.dart';
 import 'app_permissions_page.dart';
@@ -24,10 +22,7 @@ import 'accepted_payment_page.dart';
 import 'help_support_page.dart';
 import 'feedback_page.dart';
 import 'rider_management_page.dart';
-import 'shop_story_page.dart';
-import 'package:my_shop/features/job_posts/presentation/screens/job_posts_page.dart';
-import 'package:my_shop/features/posts/presentation/screens/shop_posts_page.dart';
-import 'package:my_shop/features/subscription/presentation/screens/subscription_plans_page.dart';
+// import 'package:my_shop/features/subscription/presentation/screens/subscription_plans_page.dart';
 
 import 'package:my_shop/features/profile/data/services/profile_service.dart';
 import 'package:my_shop/features/profile/data/models/shop_profile_model.dart';
@@ -59,8 +54,6 @@ class ProfilePageState extends State<ProfilePage>
   bool _isTogglingDelivery = false;
   List<Shop> _userShops = [];
   ShopProfileModel? _shopProfile;
-  int _storyTapCount = 0;
-  int _jobPostsTapCount = 0;
 
   @override
   bool get wantKeepAlive => true;
@@ -93,8 +86,6 @@ class ProfilePageState extends State<ProfilePage>
 
     if (mounted) {
       setState(() {
-        _storyTapCount = prefs.getInt('story_tap_count') ?? 0;
-        _jobPostsTapCount = prefs.getInt('job_posts_tap_count') ?? 0;
         _userInfo = info;
         _shopProfile = profile;
         _deliveryEnabled = profile?.deliveryEnabled ?? false;
@@ -207,54 +198,6 @@ class ProfilePageState extends State<ProfilePage>
         final t = AppLocalizations.of(context);
         AppDialog.showToast(context, t?.translate('could_not_open_link') ?? 'Could not open store', isError: true);
       }
-    }
-  }
-
-  Future<void> _testAlertSound() async {
-    final t = AppLocalizations.of(context);
-    final audioPlayer = AudioPlayer();
-    
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            const Text('🔔', style: TextStyle(fontSize: 28)),
-            const SizedBox(width: 8),
-            Text(
-              'Testing Sound...',
-              style: GoogleFonts.poppins(fontWeight: FontWeight.w700, fontSize: 18),
-            ),
-          ],
-        ),
-        content: Text(
-          'This is what it sounds like when a new order arrives. Make sure your volume is up!',
-          style: GoogleFonts.poppins(fontSize: 14, height: 1.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              audioPlayer.stop();
-              audioPlayer.dispose();
-              Vibration.cancel();
-              Navigator.pop(context);
-            },
-            child: Text(
-              t?.translate('stop') ?? 'Stop',
-              style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: AppColors.primary),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    // Play looping sound and vibrate
-    await audioPlayer.setReleaseMode(ReleaseMode.loop);
-    await audioPlayer.play(AssetSource('alert/alert.mp3'));
-    if ((await Vibration.hasVibrator()) == true) {
-      Vibration.vibrate(pattern: [500, 1000, 500, 1000], repeat: 1);
     }
   }
 
@@ -621,22 +564,15 @@ class ProfilePageState extends State<ProfilePage>
             ),
           ),
         ),
-        _buildMenuOption(
-          icon: PhosphorIconsRegular.crown,
-          title: 'Subscription',
-          onTap: () => Navigator.push(
-            context,
-            CupertinoPageRoute(builder: (_) => const SubscriptionPlansPage()),
-          ),
-        ),
-        _buildMenuOption(
-          icon: PhosphorIconsRegular.shareNetwork,
-          title: t?.translate('posts') ?? 'Posts',
-          onTap: () => Navigator.push(
-            context,
-            CupertinoPageRoute(builder: (_) => const ShopPostsPage()),
-          ),
-        ),
+        // Subscription menu hidden for now
+        // _buildMenuOption(
+        //   icon: PhosphorIconsRegular.crown,
+        //   title: t?.translate('subscription') ?? 'Subscription',
+        //   onTap: () => Navigator.push(
+        //     context,
+        //     CupertinoPageRoute(builder: (_) => const SubscriptionPlansPage()),
+        //   ),
+        // ),
         if (!isOpAdmin)
           _buildMenuOption(
             icon: PhosphorIconsRegular.creditCard,
@@ -661,11 +597,6 @@ class ProfilePageState extends State<ProfilePage>
             context,
             CupertinoPageRoute(builder: (_) => const RiderManagementPage()),
           ),
-        ),
-        _buildMenuOption(
-          icon: PhosphorIconsRegular.bellRinging,
-          title: 'Test Alert Sound',
-          onTap: _testAlertSound,
         ),
       ],
     );

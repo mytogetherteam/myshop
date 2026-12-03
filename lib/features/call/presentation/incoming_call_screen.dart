@@ -33,6 +33,7 @@ class IncomingCallScreen extends StatefulWidget {
 class _IncomingCallScreenState extends State<IncomingCallScreen> {
   final _session = ShopCallSession();
   final AudioPlayer _ringPlayer = AudioPlayer();
+  bool _navigatedToActive = false;
 
   @override
   void initState() {
@@ -42,13 +43,29 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   }
 
   Future<void> _playRingtone() async {
-    await _ringPlayer.setReleaseMode(ReleaseMode.loop);
-    await _ringPlayer.play(AssetSource('alert/ringtone.mp3'));
+    try {
+      await _ringPlayer.setReleaseMode(ReleaseMode.loop);
+      await _ringPlayer.play(AssetSource('alert/ringtone.mp3'));
+    } catch (_) {}
   }
 
   void _onStateChanged() {
-    if (_session.state.value == ShopCallState.idle && mounted) {
+    if (!mounted) return;
+    final state = _session.state.value;
+    if (state == ShopCallState.idle) {
+      _ringPlayer.stop();
       if (Navigator.canPop(context)) Navigator.of(context).pop();
+    } else if (state == ShopCallState.connected && !_navigatedToActive) {
+      _navigatedToActive = true;
+      _ringPlayer.stop();
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => ActiveCallScreen(
+            callerName: widget.callerName,
+            callerImageUrl: widget.callerImageUrl,
+          ),
+        ),
+      );
     }
   }
 
@@ -62,7 +79,9 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    return PopScope(
+      canPop: false,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
         statusBarColor: _kBgTop,
         statusBarIconBrightness: Brightness.light,
@@ -137,16 +156,31 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
                         label: 'Accept',
                         color: _kAcceptGreen,
                         onTap: () async {
-                          await _session.acceptCall();
+                          final ok = await _session.acceptCall();
                           if (!context.mounted) return;
-                          Navigator.of(context).pushReplacement(
-                            MaterialPageRoute(
+                          if (!ok) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  _session.lastErrorMessage ??
+                                      'Could not connect call',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          if (!_navigatedToActive) {
+                            _navigatedToActive = true;
+                            _ringPlayer.stop();
+                            Navigator.of(context).pushReplacement(
+                              MaterialPageRoute(
                                 builder: (_) => ActiveCallScreen(
                                   callerName: widget.callerName,
                                   callerImageUrl: widget.callerImageUrl,
                                 ),
-                            ),
-                          );
+                              ),
+                            );
+                          }
                         },
                       ),
                     ],
@@ -157,6 +191,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

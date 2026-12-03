@@ -30,6 +30,7 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
   late final AnimationController _pulseController;
   late final Animation<double> _ring1, _ring2, _ring3;
   final AudioPlayer _ringPlayer = AudioPlayer();
+  bool _navigated = false;
 
   @override
   void initState() {
@@ -50,14 +51,18 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
     _playRingingTone();
 
     _session.onOutgoingCallAccepted = (callId, name, imageUrl) {
-      if (!mounted) return;
+      if (!mounted || _navigated) return;
+      _navigated = true;
+      _stopRingingTone();
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => ActiveCallScreen(callerName: name, callerImageUrl: imageUrl)),
       );
     };
 
     _session.onOutgoingCallEnded = () {
-      if (!mounted) return;
+      if (!mounted || _navigated) return;
+      _navigated = true;
+      _stopRingingTone();
       if (Navigator.canPop(context)) Navigator.of(context).pop();
     };
 
@@ -76,7 +81,13 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
   }
 
   void _onStateChanged() {
-    if (_session.state.value == ShopCallState.idle && mounted) {
+    if (!mounted) return;
+    final state = _session.state.value;
+    if (state != ShopCallState.calling) {
+      _stopRingingTone();
+    }
+    if (state == ShopCallState.idle && !_navigated) {
+      _navigated = true;
       if (Navigator.canPop(context)) Navigator.of(context).pop();
     }
   }
@@ -93,6 +104,9 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
   }
 
   Future<void> _hangUp() async {
+    if (_navigated) return;
+    _navigated = true;
+    _stopRingingTone();
     await _session.endCall();
     if (mounted && Navigator.canPop(context)) Navigator.of(context).pop();
   }
@@ -118,7 +132,12 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _hangUp();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
         statusBarColor: _kBgTop,
         statusBarIconBrightness: Brightness.light,
@@ -228,6 +247,7 @@ class _OutgoingCallScreenState extends State<OutgoingCallScreen>
             ),
           ),
         ),
+      ),
       ),
     );
   }

@@ -1,4 +1,4 @@
-﻿package com.mytogether.myshop
+package com.mytogether.myshop
 
 import android.os.Bundle
 import android.content.Intent
@@ -21,11 +21,17 @@ class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mytogether/active_call").setMethodCallHandler { call, result ->
+        val activeCallChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mytogether/active_call")
+        ActiveCallService.onEndCallFromNotification = {
+            runOnUiThread {
+                activeCallChannel.invokeMethod("endCallFromNotification", null)
+            }
+        }
+        activeCallChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
                     val callerName = call.argument<String>("callerName") ?: "Ongoing Call"
-                    val baseTime   = call.argument<Long>("baseTime") ?: 0L
+                    val baseTime   = call.argument<Number>("baseTime")?.toLong() ?: 0L
                     val intent = Intent(this, ActiveCallService::class.java).apply {
                         putExtra("callerName", callerName)
                         putExtra("baseTime",   baseTime)
@@ -39,7 +45,7 @@ class MainActivity: FlutterActivity() {
                 }
                 "update" -> {
                     val callerName = call.argument<String>("callerName") ?: "Ongoing Call"
-                    val baseTime   = call.argument<Long>("baseTime") ?: 0L
+                    val baseTime   = call.argument<Number>("baseTime")?.toLong() ?: 0L
                     val intent = Intent(this, ActiveCallService::class.java).apply {
                         putExtra("callerName", callerName)
                         putExtra("baseTime",   baseTime)
@@ -59,5 +65,10 @@ class MainActivity: FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onDestroy() {
+        ActiveCallService.onEndCallFromNotification = null
+        super.onDestroy()
     }
 }

@@ -9,6 +9,7 @@ import 'package:my_shop/core/config/env_config.dart';
 import 'package:my_shop/core/data/services/storage_service.dart';
 import 'package:my_shop/core/utils/app_logger.dart';
 import 'package:my_shop/core/network/api_client.dart';
+import 'package:my_shop/features/printer/data/services/printer_storage_service.dart';
 import 'package:my_shop/core/network/websocket_visibility_helper.dart'
     if (dart.library.html) 'package:my_shop/core/network/websocket_visibility_helper_web.dart';
 
@@ -257,6 +258,17 @@ class WebSocketService {
         try {
           final Map<String, dynamic> raw = json.decode(body);
           final String type = raw['type'] ?? 'UNKNOWN';
+
+          if (type == 'PRINTER_CONFIG_UPDATED') {
+            AppLogger.realtime('[WS] PRINTER_CONFIG_UPDATED received from backend');
+            final bool isFeatureEnabled = raw['isFeatureEnabled'] != false;
+            final List rawPrinters = raw['printers'] as List? ?? [];
+            PrinterStorageService.instance.updateFromWebSocket(
+              isFeatureEnabled: isFeatureEnabled,
+              rawPrinters: rawPrinters,
+            );
+            return;
+          }
 
           if (type == 'NEW_ORDER' ||
               type == 'ORDER_UPDATE' ||

@@ -1,6 +1,11 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:my_shop/core/data/services/storage_service.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import 'package:my_shop/core/network/api_client.dart';
+import '../widgets/store_pause_sheet.dart';
 
 import 'package:my_shop/features/orders/data/models/order_model.dart';
 import 'package:my_shop/features/orders/data/services/order_service.dart';
@@ -14,6 +19,11 @@ import 'package:my_shop/core/presentation/widgets/gradient_widgets.dart';
 import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
 import 'package:my_shop/core/utils/app_logger.dart';
 import 'package:my_shop/core/localization/app_localizations.dart';
+import 'package:my_shop/features/printer/data/models/printer_config_model.dart';
+import 'package:my_shop/features/printer/data/services/thermal_printer_manager.dart';
+import 'package:my_shop/features/reports/data/models/report_model.dart';
+import 'package:my_shop/features/reports/data/services/report_service.dart';
+import 'package:my_shop/features/reports/presentation/screens/daily_settlement_ledger_screen.dart';
 
 class OrdersScreen extends StatefulWidget {
   const OrdersScreen({super.key});
@@ -43,6 +53,9 @@ class OrdersScreenState extends State<OrdersScreen>
     'CANCELED': 0,
   };
   int? _selectedShopId;
+  bool _isStorePaused = false;
+  int _pauseRemainingMins = 0;
+  DailySettlementModel? _todaySettlement;
 
   @override
   bool get wantKeepAlive => true;
@@ -53,6 +66,39 @@ class OrdersScreenState extends State<OrdersScreen>
     _tabController = TabController(length: 8, vsync: this);
     _setupWebSocketListener();
     _fetchInitialData();
+    _fetchStorePauseStatus();
+    _fetchTodaySettlement();
+  }
+
+  Future<void> _fetchTodaySettlement() async {
+    try {
+      final data = await ReportService().getDailySettlement();
+      if (mounted) {
+        setState(() {
+          _todaySettlement = data;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _fetchStorePauseStatus() async {
+    try {
+      final res = await ApiClient().dio.get('/api/shop/orders/delivery-policy');
+      final rawData = res.data is Map
+          ? (res.data['data'] is Map ? res.data['data'] : res.data)
+          : null;
+      if (rawData is Map && rawData['kitchenStatus'] is Map) {
+        final k = Map<String, dynamic>.from(rawData['kitchenStatus']);
+        if (mounted) {
+          setState(() {
+            _isStorePaused = k['isPaused'] == true;
+            _pauseRemainingMins =
+                int.tryParse(k['pauseMinutesRemaining']?.toString() ?? '0') ??
+                    0;
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _fetchInitialData() async {
@@ -105,12 +151,35 @@ class OrdersScreenState extends State<OrdersScreen>
     _socketSubscription = WebSocketService().orderUpdates.listen((event) {
       if (event['order'] != null) {
         try {
-          final newOrder = OrderModel.fromJson(event['order']);
+          final orderMap = event['order'] is Map
+              ? Map<String, dynamic>.from(event['order'] as Map)
+              : null;
+          // Pure 10-second rider GPS ticks should not churn order list tabs
+          // or overwrite full cards with partial driver-location payloads.
+          if (orderMap?['eventType'] == 'DRIVER_LOCATION') {
+            return;
+          }
+          final newOrder = OrderModel.fromJson(orderMap ?? event['order']);
           _orderUpdatesController.add(newOrder);
           // Update tab counts directly from the new order status.
           // Do NOT call _fetchInitialData() here — that triggers full list
           // reloads on every tab which causes duplicate / ghost cards.
           _updateTabCountFromOrder(newOrder);
+
+          // Real-time Auto-Print Trigger
+          if (newOrder.status == 'COOKING') {
+            ThermalPrinterManager.instance.handleOrderStateAutoPrint(
+              newOrder,
+              AutoPrintTriggerState.onCookingStarted,
+            );
+          } else if (newOrder.isPaymentVerified ||
+              newOrder.status == 'PAYMENT_CONFIRMED' ||
+              (newOrder.status == 'PENDING' && newOrder.isOmisePayment)) {
+            ThermalPrinterManager.instance.handleOrderStateAutoPrint(
+              newOrder,
+              AutoPrintTriggerState.onPaymentSuccess,
+            );
+          }
         } catch (e, stack) {
           AppLogger.realtime('[WS] Failed to parse OrderModel: $e\n$stack');
           if (mounted) {
@@ -184,6 +253,8 @@ class OrdersScreenState extends State<OrdersScreen>
   }
 
   void refreshAll() {
+    _fetchStorePauseStatus();
+    _fetchTodaySettlement();
     _refreshController.add(null);
   }
 
@@ -202,6 +273,8 @@ class OrdersScreenState extends State<OrdersScreen>
       
       body: Column(
         children: [
+          _buildStoreStatusBar(context),
+          _buildTodaySettlementBar(context),
           Container(
             color: Theme.of(context).cardColor,
             child: TabBar(
@@ -332,6 +405,214 @@ class OrdersScreenState extends State<OrdersScreen>
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStoreStatusBar(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      decoration: BoxDecoration(
+        color: _isStorePaused
+            ? (isDark
+                ? const Color(0xFF78350F).withValues(alpha: 0.35)
+                : const Color(0xFFFEF3C7))
+            : (isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC)),
+        border: Border(
+          bottom: BorderSide(
+            color: _isStorePaused
+                ? const Color(0xFFF59E0B)
+                : (isDark
+                    ? const Color(0xFF334155)
+                    : const Color(0xFFE2E8F0)),
+            width: 1,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _isStorePaused
+                  ? const Color(0xFFF59E0B)
+                  : const Color(0xFF10B981),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _isStorePaused
+                  ? 'Store Paused (${_pauseRemainingMins > 0 ? "$_pauseRemainingMins mins left" : "Active"})'
+                  : 'Store LIVE (Accepting Orders)',
+              style: GoogleFonts.poppins(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _isStorePaused
+                    ? const Color(0xFFB45309)
+                    : (isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF475569)),
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: () async {
+              final result = await StorePauseSheet.show(
+                context,
+                isPaused: _isStorePaused,
+                remainingMinutes: _pauseRemainingMins,
+                onStatusChanged: (paused) {
+                  setState(() => _isStorePaused = paused);
+                },
+              );
+              if (result != null) {
+                _fetchStorePauseStatus();
+              }
+            },
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: _isStorePaused
+                    ? const Color(0xFFD97706)
+                    : (isDark
+                        ? const Color(0xFF334155)
+                        : const Color(0xFFE2E8F0)),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _isStorePaused
+                        ? PhosphorIconsBold.play
+                        : PhosphorIconsBold.pause,
+                    size: 12,
+                    color: _isStorePaused
+                        ? Colors.white
+                        : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    _isStorePaused ? 'Resume' : 'Snooze / Pause',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _isStorePaused
+                          ? Colors.white
+                          : (isDark ? Colors.white : const Color(0xFF1E293B)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTodaySettlementBar(BuildContext context) {
+    if (_todaySettlement == null) {
+      return const SizedBox.shrink();
+    }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final s = _todaySettlement!;
+    final orderCount = s.orderCount;
+    final food = s.grossFoodSales;
+    final delivery = s.deliveryCost;
+    final net = s.netPayout;
+    final cur = s.currency;
+    final f = NumberFormat('#,##0');
+
+    return Material(
+      color: isDark ? const Color(0xFF132338) : const Color(0xFFECFDF5),
+      child: InkWell(
+        onTap: () async {
+          await Navigator.push(
+            context,
+            CupertinoPageRoute(
+              builder: (_) => const DailySettlementLedgerScreen(),
+            ),
+          );
+          _fetchTodaySettlement();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: isDark ? const Color(0xFF1E3A5F) : const Color(0xFFA7F3D0),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Icon(
+                  PhosphorIconsBold.chartLineUp,
+                  size: 15,
+                  color: Color(0xFF059669),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Row(
+                  children: [
+                    Text(
+                      'ယနေ့ရှင်းတမ်း: ',
+                      style: GoogleFonts.poppins(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF065F46),
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                        '📦 $orderCount Orders  |  🍲 $cur${f.format(food)}  |  🛵 -$cur${f.format(delivery)}  |  👉 အသားတင်: $cur${f.format(net)}',
+                        style: GoogleFonts.poppins(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF047857),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'အသေးစိတ်',
+                    style: GoogleFonts.poppins(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  Icon(
+                    PhosphorIconsBold.caretRight,
+                    size: 13,
+                    color: AppColors.primary,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -468,15 +749,25 @@ class _OrderListTabViewState extends State<OrderListTabView>
     }
   }
 
-  bool _belongsToThisTab(String status) {
-    final upperStatus = status.toUpperCase();
+  bool _belongsToThisTab(OrderModel order) {
+    final upperStatus = order.status.toUpperCase();
+    final isVerified = order.isVerified || order.isLalamoveDelivery;
+
     switch (widget.tabStatus) {
       case 'NEW':
         return ['PENDING', 'REVISED'].contains(upperStatus);
       case 'PAYMENT':
+        if (isVerified) {
+          // Verified shop orders bypass PAYMENT tab
+          return false;
+        }
         return ['PAYMENT_SLIP_REQUESTED', 'AWAITING_APPROVAL', 'PAYMENT_VERIFIED']
             .contains(upperStatus);
       case 'PREPARING':
+        if (isVerified && upperStatus == 'PAYMENT_VERIFIED') {
+          // In verified shops, paid orders directly belong to PREPARING
+          return true;
+        }
         return upperStatus == 'COOKING';
       case 'READY_FOR_PICKUP':
         return upperStatus == 'READY_FOR_PICKUP';
@@ -496,7 +787,7 @@ class _OrderListTabViewState extends State<OrderListTabView>
   void _onOrderUpdated(OrderModel newOrder) {
     if (!mounted) return;
 
-    final belongsHere = _belongsToThisTab(newOrder.status);
+    final belongsHere = _belongsToThisTab(newOrder);
 
     setState(() {
       if (!belongsHere) {
@@ -507,11 +798,20 @@ class _OrderListTabViewState extends State<OrderListTabView>
         _removedOrderIds.remove(newOrder.lastOrderNo);
       }
 
+      // Preserve full customer/address/items metadata if an existing copy is
+      // already loaded and the incoming WebSocket event is a partial payload.
+      final existingIdx = _orders.indexWhere(
+        (o) => o.id == newOrder.id || (newOrder.lastOrderNo.isNotEmpty && o.lastOrderNo == newOrder.lastOrderNo),
+      );
+      final mergedOrder = existingIdx != -1
+          ? _orders[existingIdx].mergePartial(newOrder)
+          : newOrder;
+
       // Aggressively remove any existing copy of this order (by id OR orderNo)
-      _orders.removeWhere((o) => o.id == newOrder.id || o.lastOrderNo == newOrder.lastOrderNo);
+      _orders.removeWhere((o) => o.id == mergedOrder.id || o.lastOrderNo == mergedOrder.lastOrderNo);
 
       if (belongsHere) {
-        _orders.insert(0, newOrder); // Insert the fresh copy
+        _orders.insert(0, mergedOrder); // Insert the fresh merged copy
       }
     });
     widget.onCountUpdated(_orders.length);
@@ -562,7 +862,7 @@ class _OrderListTabViewState extends State<OrderListTabView>
       // Filter out orders that no longer belong to this tab
       // and orders that have been removed via real-time WebSocket events.
       final filtered = result.orders.where(
-        (o) => _belongsToThisTab(o.status) && 
+        (o) => _belongsToThisTab(o) && 
                !_removedOrderIds.contains(o.id) && 
                !_removedOrderIds.contains(o.lastOrderNo),
       ).toList();

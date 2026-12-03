@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -10,6 +11,8 @@ import 'package:my_shop/core/presentation/widgets/animated_ellipsis_text.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/presentation/widgets/gradient_widgets.dart';
 import 'package:my_shop/core/localization/app_localizations.dart';
+import 'package:my_shop/features/printer/data/services/thermal_printer_manager.dart';
+import 'package:my_shop/features/printer/data/services/printer_storage_service.dart';
 
 class OrderCard extends StatelessWidget {
   final OrderModel order;
@@ -93,15 +96,65 @@ class OrderCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '#${order.lastOrderNo}',
-                            style: GoogleFonts.poppins(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: Theme.of(context).textTheme.bodyLarge?.color,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '#${order.lastOrderNo}',
+                                  style: GoogleFonts.poppins(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (order.isCodPayment &&
+                                  order.isDeliveryFulfillment) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF10B981),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Text(
+                                    'COD',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFFBEB),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFFFBBF24), width: 1),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(PhosphorIconsBold.key, size: 11, color: Color(0xFFB45309)),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      'PIN ${order.effectiveHandoverPin}',
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFFB45309),
+                                        letterSpacing: 0.8,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                           GradientText(
                             order.statusName,
@@ -135,6 +188,36 @@ class OrderCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (order.status == 'COOKING' &&
+                    (order.isLalamoveDelivery || order.lalamoveOrderId != null)) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF6A00).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: const Color(0xFFFF6A00).withValues(alpha: 0.3),
+                        width: 1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(PhosphorIconsFill.moped, size: 14, color: Color(0xFFFF6A00)),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Lalamove Rider Scheduled (${order.waitingTimeMinutes > 0 ? order.waitingTimeMinutes : 20}m prep)',
+                          style: GoogleFonts.poppins(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: const Color(0xFFFF6A00),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 SizedBox(height: 16),
                 if (order.status == 'CANCELED')
                   _buildCancellationBox(context)
@@ -142,13 +225,16 @@ class OrderCard extends StatelessWidget {
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 600),
                     child: StatusProgressIndicator(
-                      key: ValueKey('${order.status}_${order.isVerified}'),
+                      key: ValueKey(
+                        '${order.status}_${order.orderType}_${order.isVerified}',
+                      ),
                       status: order.status,
                       isPickup: order.isPickupFulfillment,
-                      isVerifiedDelivery: (order.isVerified ||
+                      isVerifiedDelivery: order.isDeliveryFulfillment &&
+                          (order.isVerified ||
                               order.isLalamoveDelivery ||
-                              order.isOmisePayment) &&
-                          order.isDeliveryFulfillment,
+                              order.isOmisePayment ||
+                              order.isCodPayment),
                     ),
                   ),
                 SizedBox(height: 16),
@@ -223,54 +309,59 @@ class OrderCard extends StatelessWidget {
     bool isInformational = order.status == 'DELIVERED' || order.status == 'CANCELED';
     
     if (isInformational) {
-      return SizedBox(
-        width: double.infinity,
-        child: ElevatedButton(
-          onPressed: () async {
-            final result = await Navigator.push(
-              context,
-              PageRouteBuilder(
-                settings: RouteSettings(name: 'order_detail_${order.id}'),
-                pageBuilder: (context, animation, secondaryAnimation) => OrderDetailScreen(order: order),
-                transitionsBuilder: (context, animation, secondaryAnimation, child) {
-                  const begin = Offset(1.0, 0.0);
-                  const end = Offset.zero;
-                  const curve = Curves.easeOut;
-                  var tween = Tween(begin: begin, end: end).chain(CurveTween(curve: curve));
-                  return SlideTransition(position: animation.drive(tween), child: child);
-                },
-                reverseTransitionDuration: Duration.zero,
+      return Row(
+        children: [
+          Expanded(
+            child: ElevatedButton(
+              onPressed: () async {
+                final result = await Navigator.push(
+                  context,
+                  PageRouteBuilder(
+                    settings: RouteSettings(name: 'order_detail_${order.id}'),
+                    pageBuilder: (context, animation, secondaryAnimation) => OrderDetailScreen(order: order),
+                    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+                      const begin = Offset(1.0, 0.0);
+                      const end = Offset.zero;
+                      const curve = Curves.easeOut;
+                      var tween = Tween(begin: begin, end: end).chain(CurveTween(curve: curve));
+                      return SlideTransition(position: animation.drive(tween), child: child);
+                    },
+                    reverseTransitionDuration: Duration.zero,
+                  ),
+                );
+                if (context.mounted) {
+                  onRefresh?.call();
+                  if (result != null && result is String) {
+                    onStatusChanged?.call(result);
+                  }
+                  final state = context.findAncestorStateOfType<OrdersScreenState>();
+                  state?.refreshAll();
+                  if (result != null && result is String) {
+                    state?.switchToStatus(result);
+                  }
+                }
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF334155) : (Theme.of(context).brightness == Brightness.dark ? Theme.of(context).cardColor : (Theme.of(context).brightness == Brightness.dark ? Theme.of(context).cardColor : const Color(0xFFF1F5F9))),
+                foregroundColor: Theme.of(context).textTheme.bodyLarge?.color ?? (Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF1E293B)),
+                minimumSize: const Size(double.infinity, 54),
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
-            );
-            if (context.mounted) {
-              onRefresh?.call();
-              if (result != null && result is String) {
-                onStatusChanged?.call(result);
-              }
-              final state = context.findAncestorStateOfType<OrdersScreenState>();
-              state?.refreshAll();
-              if (result != null && result is String) {
-                state?.switchToStatus(result);
-              }
-            }
-          },
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF334155) : (Theme.of(context).brightness == Brightness.dark ? Theme.of(context).cardColor : (Theme.of(context).brightness == Brightness.dark ? Theme.of(context).cardColor : const Color(0xFFF1F5F9))),
-            foregroundColor: Theme.of(context).textTheme.bodyLarge?.color ?? (Theme.of(context).brightness == Brightness.dark ? Colors.white : const Color(0xFF1E293B)),
-            minimumSize: const Size(double.infinity, 54),
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+              child: Text(
+                t?.translate('view_details') ?? 'View Details',
+                style: GoogleFonts.poppins(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
+              ),
             ),
           ),
-          child: Text(
-            t?.translate('view_details') ?? 'View Details',
-            style: GoogleFonts.poppins(
-              fontWeight: FontWeight.w600,
-              fontSize: 14,
-            ),
-          ),
-        ),
+          const SizedBox(width: 8),
+          _buildPrintButton(context),
+        ],
       );
     }
 
@@ -283,7 +374,11 @@ class OrderCard extends StatelessWidget {
         mainButtonText = t?.translate('check_payment') ?? 'Check Payment';
         break;
       case 'PAYMENT_SLIP_REQUESTED':
-        if (order.isOmisePayment) {
+        if (order.isVerified || (order.isCodPayment && order.isDeliveryFulfillment)) {
+          mainButtonText = t?.translate('accept_and_start_cooking') ?? 'Accept & Prepare';
+          isMainButtonEnabled = true;
+          mainButtonIcon = PhosphorIconsFill.cookingPot;
+        } else if (order.isOmisePayment) {
           mainButtonText = 'Awaiting Direct Payment';
           isMainButtonEnabled = false;
           mainButtonIcon = Icons.payment_outlined;
@@ -294,10 +389,30 @@ class OrderCard extends StatelessWidget {
         }
         break;
       case 'PAYMENT_VERIFIED':
-        mainButtonText = (order.isVerified || order.isOmisePayment)
-            ? (t?.translate('accept_and_start_cooking') ?? 'Accept & Cook')
-            : (t?.translate('accept_order_to_cook') ?? 'Accept order to cook');
-        mainButtonIcon = PhosphorIconsFill.cookingPot;
+        if (order.isVerified || order.isLalamoveDelivery) {
+          final isScheduled = order.isLalamoveDelivery || order.lalamoveOrderId != null;
+          if (isScheduled) {
+            final lang = LocalizationService.instance.localeNotifier.value.languageCode;
+            mainButtonText = (lang == 'my')
+                ? 'အစားအစာ အဆင်သင့် (Rider ချိန်းဆိုပြီး)'
+                : (lang == 'th'
+                    ? 'อาหารพร้อมแล้ว (นัดไรเดอร์แล้ว)'
+                    : 'Food Ready (Rider Scheduled)');
+          } else {
+            final rawReady = t?.translate('ready_and_find_rider');
+            final lang = LocalizationService.instance.localeNotifier.value.languageCode;
+            final fallbackReady = (lang == 'my')
+                ? 'အဆင်သင့်ဖြစ်ပြီ Rider ရှာမည်'
+                : (lang == 'th' ? 'พร้อมแล้วและค้นหาไรเดอร์' : 'Ready & Find Rider');
+            mainButtonText = (rawReady != null && rawReady.isNotEmpty && rawReady != 'ready_and_find_rider')
+                ? rawReady
+                : fallbackReady;
+          }
+          mainButtonIcon = PhosphorIconsFill.forkKnife;
+        } else {
+          mainButtonText = t?.translate('accept_order_to_cook') ?? 'Accept order to cook';
+          mainButtonIcon = PhosphorIconsFill.cookingPot;
+        }
         break;
       case 'COOKING':
         if (order.isPickupFulfillment) {
@@ -312,9 +427,18 @@ class OrderCard extends StatelessWidget {
           final readyText = (rawReady != null && rawReady.isNotEmpty && rawReady != 'ready_and_find_rider')
               ? rawReady
               : fallbackReady;
-          mainButtonText = (order.isVerified || order.isLalamoveDelivery)
-              ? readyText
-              : (t?.translate('picked_up_rider') ?? 'Picked Up by Rider');
+          final isScheduled = order.isLalamoveDelivery || order.lalamoveOrderId != null;
+          if (isScheduled) {
+            mainButtonText = (lang == 'my')
+                ? 'အစားအစာ အဆင်သင့် (Rider ချိန်းဆိုပြီး)'
+                : (lang == 'th'
+                    ? 'อาหารพร้อมแล้ว (นัดไรเดอร์แล้ว)'
+                    : 'Food Ready (Rider Scheduled)');
+          } else {
+            mainButtonText = (order.isVerified || order.isLalamoveDelivery)
+                ? readyText
+                : (t?.translate('picked_up_rider') ?? 'Picked Up by Rider');
+          }
         }
         break;
       case 'READY_FOR_PICKUP':
@@ -423,7 +547,67 @@ class OrderCard extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(width: 8),
+        _buildPrintButton(context),
       ],
+    );
+  }
+
+  Widget _buildPrintButton(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: PrinterStorageService.instance.isFeatureEnabledNotifier,
+      builder: (context, enabled, _) {
+        if (!enabled) return const SizedBox.shrink();
+        return InkWell(
+          onTap: () async {
+            HapticFeedback.mediumImpact();
+            final report = await ThermalPrinterManager.instance.printOrder(order);
+            if (!context.mounted) return;
+            if (report.totalPrinters == 0) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('No thermal printers enabled. Set up in Profile -> Thermal Printers.'),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            } else if (report.isAllSuccess) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('✅ Printed slip to ${report.successfulPrinters.join(", ")}'),
+                  backgroundColor: const Color(0xFF10B981),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            } else {
+              final failedNames = report.failedPrinters.keys.join(', ');
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('⚠️ Succeeded on (${report.successfulPrinters.length}), Failed on $failedNames'),
+                  backgroundColor: const Color(0xFFD97706),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
+          },
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: 48,
+            height: 54,
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF334155)
+                  : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white12
+                    : const Color(0xFFE2E8F0),
+              ),
+            ),
+            child: const Icon(Icons.print_outlined, size: 22, color: Color(0xFFEA580C)),
+          ),
+        );
+      },
     );
   }
 

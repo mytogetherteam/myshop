@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:my_shop/core/presentation/widgets/skeleton.dart';
@@ -266,10 +267,11 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? Theme.of(context).cardColor
-          : Colors.white,
+      backgroundColor: isDark
+          ? const Color(0xFF0F172A)
+          : const Color(0xFFF8FAFC),
       appBar: AppBar(
         flexibleSpace: Container(
           decoration: BoxDecoration(gradient: AppColors.primaryGradient),
@@ -369,6 +371,9 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (_categories.length > 1 && !_isSearching)
+            _buildCategoryFilterBar(isDark),
+
           // Menu List
           Expanded(
             child: AnimatedSwitcher(
@@ -383,9 +388,11 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
                       color: AppColors.primary,
                       child: ListView.builder(
                         controller: _scrollController,
-                        // No extra horizontal padding — items are edge-to-edge.
-                        padding: EdgeInsets.only(
-                          bottom: MediaQuery.paddingOf(context).bottom + 20,
+                        padding: EdgeInsets.fromLTRB(
+                          0,
+                          4,
+                          0,
+                          MediaQuery.paddingOf(context).bottom + 24,
                         ),
                         itemCount: _listItems.length + (_isLoadingMore ? 1 : 0),
                         itemBuilder: (context, index) {
@@ -405,44 +412,51 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
                           // ── Category section header ────────────────────
                           if (item is MenuCategoryModel) {
                             final catIndex = _categories.indexOf(item);
-                            final isDark =
-                                Theme.of(context).brightness == Brightness.dark;
-                            return Container(
+                            final count = _filteredItems
+                                .where((i) => i.menuCategoryId == item.id)
+                                .length;
+                            return Padding(
                               key: _categoryKeys[catIndex],
-                              padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
-                              // Slightly tinted background to visually
-                              // separate section headers from list rows.
-                              color: isDark
-                                  ? Colors.white.withValues(alpha: 0.04)
-                                  : const Color(0xFFF8FAFC),
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
                               child: Row(
                                 children: [
+                                  Container(
+                                    width: 4,
+                                    height: 16,
+                                    decoration: BoxDecoration(
+                                      gradient: AppColors.primaryGradient,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
                                       item.displayName,
                                       style: GoogleFonts.poppins(
-                                        fontSize: 12,
+                                        fontSize: 13.5,
                                         fontWeight: FontWeight.w700,
-                                        letterSpacing: 0.6,
-                                        color: AppColors.primary,
+                                        color: isDark
+                                            ? Colors.white
+                                            : const Color(0xFF0F172A),
+                                        letterSpacing: 0.3,
                                       ),
                                     ),
                                   ),
-                                  // Item count badge
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
-                                      vertical: 2,
+                                      vertical: 2.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: AppColors.primary
-                                          .withValues(alpha: 0.1),
-                                      borderRadius: BorderRadius.circular(20),
+                                      color: AppColors.primary.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(12),
                                     ),
                                     child: Text(
-                                      '${_filteredItems.where((i) => i.menuCategoryId == item.id).length}',
+                                      '$count items',
                                       style: GoogleFonts.poppins(
-                                        fontSize: 10,
+                                        fontSize: 10.5,
                                         fontWeight: FontWeight.w700,
                                         color: AppColors.primary,
                                       ),
@@ -488,6 +502,92 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
     );
   }
 
+  Widget _buildCategoryFilterBar(bool isDark) {
+    return Container(
+      height: 44,
+      margin: const EdgeInsets.only(top: 8, bottom: 4),
+      child: ListView.separated(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        scrollDirection: Axis.horizontal,
+        itemCount: _categories.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final cat = _categories[index];
+          final count =
+              _filteredItems.where((i) => i.menuCategoryId == cat.id).length;
+          return InkWell(
+            onTap: () {
+              HapticFeedback.lightImpact();
+              final key = _categoryKeys[index];
+              if (key?.currentContext != null) {
+                Scrollable.ensureVisible(
+                  key!.currentContext!,
+                  duration: const Duration(milliseconds: 350),
+                  curve: Curves.easeInOut,
+                );
+              }
+            },
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isDark
+                      ? const Color(0xFF334155)
+                      : const Color(0xFFE2E8F0),
+                  width: 1.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: isDark ? 0.2 : 0.03,
+                    ),
+                    blurRadius: 4,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    cat.displayName,
+                    style: GoogleFonts.poppins(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: GoogleFonts.poppins(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildEmptyState({Key? key}) {
     final t = AppLocalizations.of(context);
     return Center(
@@ -528,58 +628,51 @@ class _ManageShopMenuPageState extends State<ManageShopMenuPage> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return ListView.builder(
       key: key,
-      itemCount: 10,
-      padding: EdgeInsets.zero,
+      itemCount: 8,
+      padding: const EdgeInsets.symmetric(vertical: 8),
       itemBuilder: (context, index) {
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                children: [
-                  // Left accent bar placeholder
-                  const SizedBox(width: 3),
-                  const SizedBox(width: 12),
-                  // Thumbnail
-                  const Skeleton(width: 56, height: 56),
-                  const SizedBox(width: 12),
-                  // Text lines
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: const [
-                        Skeleton(width: 130, height: 13),
-                        SizedBox(height: 6),
-                        Skeleton(width: 90, height: 11),
-                        SizedBox(height: 6),
-                        Skeleton(width: 70, height: 12),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  // Switch column placeholders
-                  Column(
-                    children: const [
-                      Skeleton(width: 44, height: 24),
-                      SizedBox(height: 10),
-                      Skeleton(width: 44, height: 24),
-                    ],
-                  ),
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF1E293B) : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFF334155)
+                  : const Color(0xFFF1F5F9),
+              width: 1.2,
+            ),
+          ),
+          child: Row(
+            children: [
+              // Thumbnail 92 × 80
+              const Skeleton(width: 92, height: 80, borderRadius: 12),
+              const SizedBox(width: 12),
+              // Text lines
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: const [
+                    Skeleton(width: 140, height: 14, borderRadius: 4),
+                    SizedBox(height: 6),
+                    Skeleton(width: 95, height: 11, borderRadius: 4),
+                    SizedBox(height: 10),
+                    Skeleton(width: 75, height: 14, borderRadius: 4),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Switch column placeholders
+              Column(
+                children: const [
+                  Skeleton(width: 44, height: 22, borderRadius: 12),
+                  SizedBox(height: 10),
+                  Skeleton(width: 44, height: 22, borderRadius: 12),
                 ],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 3),
-              child: Divider(
-                height: 1,
-                thickness: 0.6,
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.07)
-                    : const Color(0xFFE2E8F0),
-              ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );

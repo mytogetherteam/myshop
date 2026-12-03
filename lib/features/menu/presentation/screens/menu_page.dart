@@ -26,10 +26,14 @@ import 'package:my_shop/features/job_posts/presentation/screens/job_posts_page.d
 import 'package:my_shop/features/categories/presentation/screens/category_list_screen.dart';
 import 'package:my_shop/features/reports/data/models/report_model.dart';
 import 'package:my_shop/features/reports/data/services/report_service.dart';
+import 'package:my_shop/core/utils/app_version.dart';
 import 'package:my_shop/features/reports/presentation/screens/report_page.dart';
+import 'package:my_shop/features/reports/presentation/screens/daily_settlement_ledger_screen.dart';
+import 'package:my_shop/features/printer/presentation/screens/printer_settings_screen.dart';
+import 'package:my_shop/features/printer/data/services/printer_storage_service.dart';
+import 'package:my_shop/features/profile/presentation/screens/delivery_rules_policy_page.dart';
+import 'package:my_shop/features/posts/presentation/screens/shop_posts_page.dart';
 import 'package:my_shop/features/menu/presentation/screens/manage_shop_menu_page.dart';
-import 'package:my_shop/features/menu/presentation/screens/boosting_services_page.dart';
-import 'package:my_shop/features/main_navigation/presentation/screens/main_navigation_screen.dart';
 import 'package:my_shop/features/notifications/presentation/widgets/notification_badge_icon.dart';
 
 class MenuPage extends StatefulWidget {
@@ -95,6 +99,9 @@ class MenuPageState extends State<MenuPage>
     final yesterdayEnd = todayStart.subtract(const Duration(seconds: 1));
 
     try {
+      // Sync printer feature toggle in background
+      PrinterStorageService.instance.getPrinters();
+
       final results = await Future.wait([
         _planService.getPlans(page: 1, size: 50),
         _subscriptionService.getCurrent(),
@@ -270,6 +277,7 @@ class MenuPageState extends State<MenuPage>
     });
   }
 
+  // ignore: unused_element
   void _showVisibilityBoostDetail() {
     final hasActiveSub =
         _currentSubscription != null && _currentSubscription!.isActive;
@@ -677,202 +685,80 @@ class MenuPageState extends State<MenuPage>
         body: RefreshIndicator(
           onRefresh: refresh,
           color: AppColors.primary,
-          child: SingleChildScrollView(
+          child: CustomScrollView(
             controller: _scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // 1. Top Banner with bottom fade & header overlay
-                _buildTopBanner(isDark),
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // 1. Top Banner with bottom fade & header overlay
+                    _buildTopBanner(isDark),
 
-                const SizedBox(height: 10),
+                    const SizedBox(height: 10),
 
-                // 2. Today's Sales Card
-                _buildTodaySalesCard(isDark),
-                const SizedBox(height: 14),
+                    // 2. Today's Sales Card
+                    _buildTodaySalesCard(isDark, t),
+                    const SizedBox(height: 14),
 
-                // 3. Icon Cards Grid (8 items in 4x2 grid)
-                _buildIconCardsGrid(t, isDark),
-                const SizedBox(height: 16),
+                    // 3. Growth & Marketing Section (Story & Job Posts - Above Services)
+                    _buildGrowthMarketingSection(t, isDark),
+                    const SizedBox(height: 18),
 
-                // 4. Plans & Pricing Section Card
-                _buildPlansSectionCard(t, isDark),
-                const SizedBox(height: 28),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPlansSectionCard(AppLocalizations? t, bool isDark) {
-    final hasActiveSub = _currentSubscription?.isActive == true;
-    final planName = _currentSubscription?.plan?.nameEn;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            HapticFeedback.lightImpact();
-            Navigator.push(
-              context,
-              CupertinoPageRoute(builder: (_) => const PlansPage()),
-            ).then((_) => refresh());
-          },
-          borderRadius: BorderRadius.circular(18),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              gradient: isDark
-                  ? const LinearGradient(
-                      colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    )
-                  : const LinearGradient(
-                      colors: [Color(0xFFFFF7ED), Color(0xFFFFF1F2)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: isDark
-                    ? const Color(0xFF334155)
-                    : const Color(0xFFFED7AA),
-                width: 1.2,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                // Left: Glowing Crown Icon in gradient circle
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    gradient: AppColors.primaryGradient,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: AppColors.primary.withValues(alpha: 0.35),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      PhosphorIconsFill.crown,
-                      color: Colors.white,
-                      size: 22,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-
-                // Center: Title, status badge & description
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            t?.translate('plans') ?? 'Merchant Plans',
-                            style: GoogleFonts.poppins(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                            decoration: BoxDecoration(
-                              gradient: hasActiveSub
-                                  ? const LinearGradient(
-                                      colors: [Color(0xFF10B981), Color(0xFF059669)],
-                                    )
-                                  : AppColors.primaryGradient,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              hasActiveSub ? 'ACTIVE' : 'PRO',
-                              style: GoogleFonts.poppins(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        hasActiveSub
-                            ? 'Plan: $planName • Tap to manage or upgrade'
-                            : 'Unlock priority reach, boost services & zero limits',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                    // 4. Services Title Header
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: Text(
+                        t?.translate('services_title') ?? 'Services',
                         style: GoogleFonts.poppins(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.70)
-                              : const Color(0xFF64748B),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-
-                // Right: Caret Arrow
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : Colors.white,
-                    shape: BoxShape.circle,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        blurRadius: 4,
-                        offset: const Offset(0, 1),
-                      ),
-                    ],
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      PhosphorIconsBold.caretRight,
-                      size: 14,
-                      color: AppColors.primary,
                     ),
-                  ),
+                    const SizedBox(height: 10),
+
+                    // 5. Merchant Services Grid (8 items in 4x2 Grid)
+                    _buildIconCardsGrid(t, isDark),
+                    const SizedBox(height: 16),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Column(
+                  children: [
+                    const Spacer(),
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 8, top: 12),
+                        child: Text(
+                          'Version ${AppVersion.version}',
+                          style: GoogleFonts.poppins(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.35)
+                                : const Color(0xFF94A3B8),
+                            letterSpacing: 0.3,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _buildTodaySalesCard(bool isDark) {
+  Widget _buildTodaySalesCard(bool isDark, AppLocalizations? t) {
     final todayRevenue = _todaySummary?.revenue ?? 0.0;
     final yesterdayRevenue = _yesterdaySummary?.revenue ?? 0.0;
     final todayOrders = _todaySummary?.orders ?? 0;
@@ -888,7 +774,7 @@ class MenuPageState extends State<MenuPage>
           HapticFeedback.lightImpact();
           Navigator.push(
             context,
-            CupertinoPageRoute(builder: (_) => const ReportPage()),
+            CupertinoPageRoute(builder: (_) => const DailySettlementLedgerScreen()),
           );
         },
         child: Container(
@@ -1080,30 +966,39 @@ class MenuPageState extends State<MenuPage>
                       ],
                     ),
                     const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.20),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Report',
-                            style: GoogleFonts.poppins(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        Navigator.push(
+                          context,
+                          CupertinoPageRoute(builder: (_) => const DailySettlementLedgerScreen()),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.20),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              t?.translate('service_settlement') ?? 'Settlement',
+                              style: GoogleFonts.poppins(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 2),
-                          const Icon(
-                            PhosphorIconsBold.arrowRight,
-                            size: 9,
-                            color: Colors.white,
-                          ),
-                        ],
+                            const SizedBox(width: 2),
+                            const Icon(
+                              PhosphorIconsBold.arrowRight,
+                              size: 9,
+                              color: Colors.white,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -1120,193 +1015,425 @@ class MenuPageState extends State<MenuPage>
   }
 
   Widget _buildIconCardsGrid(AppLocalizations? t, bool isDark) {
-    final items = [
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.rocketLaunch,
-        title: 'Boosting',
-        badge: 'HOT',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(
-            builder: (_) => BoostingServicesPage(
-              currentSubscription: _currentSubscription,
-              onRefresh: refresh,
-              onOpenPlans: _scrollToPlans,
+    return ValueListenableBuilder<bool>(
+      valueListenable: PrinterStorageService.instance.isFeatureEnabledNotifier,
+      builder: (context, isPrinterEnabled, _) {
+        final items = [
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.forkKnife,
+            title: t?.translate('service_shop_menu') ?? 'Shop Menu',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const ManageShopMenuPage()),
             ),
           ),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.trendUp,
-        title: 'Visibility',
-        badge: '+10',
-        onTap: _showVisibilityBoostDetail,
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.chartPieSlice,
-        title: t?.translate('report') ?? 'Reports',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const ReportPage()),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: Icons.auto_stories_rounded,
-        title: 'Story',
-        badge: 'NEW',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const ShopStoryPage()),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.briefcase,
-        title: t?.translate('job_posts') ?? 'Job Posts',
-        badge: 'NEW',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const JobPostsPage()),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.forkKnife,
-        title: t?.translate('manage_menu_bottom') ?? 'Shop Menu',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const ManageShopMenuPage()),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsFill.tag,
-        title: t?.translate('manage_category_bottom') ?? 'Category',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const CategoryListScreen()),
-        ),
-      ),
-      _DashboardGridItem(
-        icon: PhosphorIconsRegular.qrCode,
-        title: t?.translate('qr_scanner') ?? 'QR Scanner',
-        onTap: () => Navigator.push(
-          context,
-          CupertinoPageRoute(builder: (_) => const OrderQrScannerScreen()),
-        ),
-      ),
-    ];
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: items.length,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 4,
-          crossAxisSpacing: 6,
-          mainAxisSpacing: 8,
-          childAspectRatio: 0.94,
-        ),
-        itemBuilder: (context, index) {
-          final item = items[index];
-          return InkWell(
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.coins,
+            title: t?.translate('service_settlement') ?? 'Settlement',
+            badge: 'DAILY',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const DailySettlementLedgerScreen()),
+            ),
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.printer,
+            title: t?.translate('service_printers') ?? 'Printers',
+            badge: isPrinterEnabled ? null : 'PREMIUM',
+            badgeGradient: isPrinterEnabled
+                ? null
+                : const LinearGradient(
+                    colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                  ),
+            badgeShadowColor: isPrinterEnabled ? null : const Color(0xFFF59E0B),
             onTap: () {
-              HapticFeedback.lightImpact();
-              item.onTap();
+              if (isPrinterEnabled) {
+                Navigator.push(
+                  context,
+                  CupertinoPageRoute(builder: (_) => const PrinterSettingsScreen()),
+                );
+              } else {
+                _showPrinterPremiumLockedDialog(context, t);
+              }
             },
-            borderRadius: BorderRadius.circular(18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Container(
-                      width: 66,
-                      height: 66,
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: isDark
-                              ? const Color(0xFF334155)
-                              : const Color(0xFFF1F5F9),
-                          width: 1.2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: isDark ? 0.35 : 0.06,
-                            ),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.shareNetwork,
+            title: t?.translate('posts') ?? 'Posts',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const ShopPostsPage()),
+            ),
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.tag,
+            title: t?.translate('service_category') ?? 'Category',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const CategoryListScreen()),
+            ),
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.moped,
+            title: t?.translate('service_delivery_policy') ?? 'Delivery',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const DeliveryRulesPolicyPage()),
+            ),
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsRegular.qrCode,
+            title: t?.translate('service_qr_scanner') ?? 'QR Scanner',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const OrderQrScannerScreen()),
+            ),
+          ),
+          _DashboardGridItem(
+            icon: PhosphorIconsFill.chartPieSlice,
+            title: t?.translate('service_reports') ?? 'Reports',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(builder: (_) => const ReportPage()),
+            ),
+          ),
+        ];
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Column(
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 0; i < 4; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    Expanded(child: _buildGridItemTile(items[i], isDark)),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 4; i < 8; i++) ...[
+                    if (i > 4) const SizedBox(width: 8),
+                    Expanded(child: _buildGridItemTile(items[i], isDark)),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showPrinterPremiumLockedDialog(BuildContext context, AppLocalizations? t) {
+    HapticFeedback.lightImpact();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(context).cardColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                ),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                PhosphorIconsFill.crown,
+                color: Colors.white,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                t?.translate('printer_premium_title') ?? 'Premium Feature',
+                style: GoogleFonts.poppins(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 16,
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          t?.translate('printer_premium_desc') ??
+              'Kitchen Thermal Printer is a Premium feature. Please contact administration or upgrade your plan to unlock.',
+          style: GoogleFonts.poppins(
+            fontSize: 13.5,
+            height: 1.45,
+            color: Theme.of(context).textTheme.bodyMedium?.color,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(
+              t?.translate('ok') ?? 'OK',
+              style: GoogleFonts.poppins(
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFFD97706),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGridItemTile(_DashboardGridItem item, bool isDark) {
+    return InkWell(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        item.onTap();
+      },
+      borderRadius: BorderRadius.circular(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                width: 54,
+                height: 54,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0xFF334155)
+                        : const Color(0xFFF1F5F9),
+                    width: 1.2,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.35 : 0.05,
                       ),
-                      child: Center(
-                        child: ShaderMask(
-                          shaderCallback: (bounds) =>
-                              AppColors.primaryGradient.createShader(bounds),
-                          child: Icon(
-                            item.icon,
-                            color: Colors.white,
-                            size: 28,
-                          ),
-                        ),
-                      ),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
                     ),
-                    if (item.badge != null)
-                      Positioned(
-                        top: -4,
-                        right: -4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: item.badge == 'HOT'
-                                ? const LinearGradient(
-                                    colors: [Color(0xFFEF4444), Color(0xFFF97316)],
-                                  )
-                                : AppColors.primaryGradient,
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.primary.withValues(alpha: 0.35),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            item.badge!,
-                            style: GoogleFonts.poppins(
-                              color: Colors.white,
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
                   ],
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  item.title,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.poppins(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    height: 1.2,
+                child: Center(
+                  child: ShaderMask(
+                    shaderCallback: (bounds) =>
+                        AppColors.primaryGradient.createShader(bounds),
+                    child: Icon(
+                      item.icon,
+                      color: Colors.white,
+                      size: 24,
+                    ),
                   ),
+                ),
+              ),
+              if (item.badge != null)
+                Positioned(
+                  top: -4,
+                  right: -4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4.5,
+                      vertical: 1.2,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: item.badgeGradient ??
+                          (item.badge == 'DAILY'
+                              ? const LinearGradient(
+                                  colors: [Color(0xFF059669), Color(0xFF10B981)],
+                                )
+                              : item.badge == 'PREMIUM'
+                                  ? const LinearGradient(
+                                      colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                                    )
+                                  : AppColors.primaryGradient),
+                      borderRadius: BorderRadius.circular(6),
+                      boxShadow: [
+                        BoxShadow(
+                          color: (item.badgeShadowColor ??
+                                  (item.badge == 'DAILY'
+                                      ? const Color(0xFF10B981)
+                                      : item.badge == 'PREMIUM'
+                                          ? const Color(0xFFF59E0B)
+                                          : AppColors.primary))
+                              .withValues(alpha: 0.35),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      item.badge!,
+                      style: GoogleFonts.poppins(
+                        color: Colors.white,
+                        fontSize: 7.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            item.title,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.poppins(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+              height: 1.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGrowthMarketingSection(AppLocalizations? t, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildOperationCard(
+              isDark: isDark,
+              icon: Icons.auto_stories_rounded,
+              title: t?.translate('service_story') ?? 'Shop Story',
+              onTap: () => Navigator.push(
+                context,
+                CupertinoPageRoute(builder: (_) => const ShopStoryPage()),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _buildOperationCard(
+              isDark: isDark,
+              icon: PhosphorIconsFill.briefcase,
+              title: t?.translate('service_job_posts') ?? 'Job Posts',
+              onTap: () => Navigator.push(
+                context,
+                CupertinoPageRoute(builder: (_) => const JobPostsPage()),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOperationCard({
+    required bool isDark,
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
+            blurRadius: 10,
+            spreadRadius: 0,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Exact same icon style like services without badge!
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFF1F5F9),
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.35 : 0.06,
+                        ),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Center(
+                    child: ShaderMask(
+                      shaderCallback: (bounds) =>
+                          AppColors.primaryGradient.createShader(bounds),
+                      child: Icon(
+                        icon,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      letterSpacing: -0.2,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  PhosphorIconsBold.caretRight,
+                  size: 13,
+                  color: isDark
+                      ? const Color(0xFF64748B)
+                      : const Color(0xFF94A3B8),
                 ),
               ],
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
@@ -1647,6 +1774,8 @@ class _DashboardGridItem {
   final String title;
   final Color? color;
   final String? badge;
+  final LinearGradient? badgeGradient;
+  final Color? badgeShadowColor;
   final VoidCallback onTap;
 
   const _DashboardGridItem({
@@ -1654,6 +1783,8 @@ class _DashboardGridItem {
     required this.title,
     this.color,
     this.badge,
+    this.badgeGradient,
+    this.badgeShadowColor,
     required this.onTap,
   });
 }

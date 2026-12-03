@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 
 import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
@@ -57,12 +59,13 @@ class OrderFocusModeScreen extends StatefulWidget {
   State<OrderFocusModeScreen> createState() => OrderFocusModeScreenState();
 }
 
-class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
+class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleTickerProviderStateMixin {
   final OrderService _orderService = OrderService();
   final ProfileService _profileService = ProfileService();
   final ReportService _reportService = ReportService();
 
   ShopProfileModel? _shopProfile;
+  late final AnimationController _pulseController;
 
   // Delivery toggle status
   bool _deliveryEnabled = true;
@@ -143,6 +146,10 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
   @override
   void initState() {
     super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    )..repeat(reverse: true);
     _initScreenAwakeAndAudio();
     _setupWebSocketListener();
     _startClockTicker();
@@ -236,7 +243,8 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
   }
 
   void _startClockTicker() {
-    _tickerTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+    _tickerTimer?.cancel();
+    _tickerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         setState(() {
           _currentTime = DateTime.now();
@@ -245,12 +253,28 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
     });
   }
 
+  /// Helper to get today's operating / working hours string (e.g. "09:00 - 21:00")
+  String? _getTodayWorkingHoursText() {
+    final list = _shopProfile?.operatingHours;
+    if (list == null || list.isEmpty) return null;
+    final now = _currentTime;
+    final dow1 = now.weekday; // 1=Mon ... 7=Sun
+    final dow0 = now.weekday % 7; // 0=Sun, 1=Mon ... 6=Sat
+    final todayHours = list.where((h) => h.dayOfWeek == dow0 || h.dayOfWeek == dow1).firstOrNull;
+    if (todayHours == null || todayHours.isClosed) return null;
+    return '${todayHours.openingTime.toTimeString()} - ${todayHours.closingTime.toTimeString()}';
+  }
+
   void _setupWebSocketListener() {
     _socketSubscription = WebSocketService().orderUpdates.listen((event) {
       if (!mounted) return;
       if (event['order'] != null) {
         try {
-          final order = OrderModel.fromJson(event['order']);
+          final orderMap = event['order'] is Map
+              ? Map<String, dynamic>.from(event['order'] as Map)
+              : null;
+          if (orderMap?['eventType'] == 'DRIVER_LOCATION') return;
+          final order = OrderModel.fromJson(orderMap ?? event['order']);
           _handleLiveOrderUpdate(order);
         } catch (_) {}
       }
@@ -279,13 +303,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
 
     if (!_isSoundEnabled) return;
 
-    try {
-      _audioPlayer?.stop();
-      _audioPlayer?.dispose();
-      _audioPlayer = AudioPlayer();
-      await _audioPlayer?.play(AssetSource('alert/alert.mp3'));
-      Vibration.vibrate(duration: 600);
-    } catch (_) {}
+    OrderAlertSoundManager.instance.playNewOrderAlert();
   }
 
   Future<void> _toggleSound() async {
@@ -483,6 +501,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
 
   @override
   void dispose() {
+    _pulseController.dispose();
     try {
       WakelockPlus.disable();
     } catch (_) {}
@@ -513,7 +532,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
         body: Column(
           children: [
             // 1. Sleek Kitchen Command Bar (extends behind transparent status bar)
-            _buildKitchenTopBar(),
+            _buildKitchenTopBar(isDark),
 
             // 2. High-urgency incoming alert banner
             if (_latestAlertOrder != null) _buildAlertBanner(),
@@ -528,16 +547,12 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
                     final hasFooterOrders = (_todayCompletedCount + _todayCanceledCount) > 0;
                     return Stack(
                       children: [
-                        // Scrollable Dashboard Content
+                        // Dashboard Content (Scroll to refresh removed)
                         Positioned.fill(
-                          child: RefreshIndicator(
-                            color: AppColors.primary,
-                            onRefresh: _fetchStageCounts,
-                            child: _buildDashboardContent(
-                              isTablet,
-                              isDark,
-                              hasFooterOrders: hasFooterOrders,
-                            ),
+                          child: _buildDashboardContent(
+                            isTablet,
+                            isDark,
+                            hasFooterOrders: hasFooterOrders,
                           ),
                         ),
 
@@ -567,43 +582,131 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
   // 1. Header Command Bar
   // ──────────────────────────────────────────────
 
-  Widget _buildKitchenTopBar() {
-    final clockFormat = DateFormat('hh:mm a');
-    final dateFormat = DateFormat('EEE, d MMM');
+  Widget _buildKitchenTopBar([bool? isDarkParam]) {
+    final topPadding = MediaQuery.paddingOf(context).top;
+    final coverUrl = _shopProfile?.coverUrl;
+    final isDark = isDarkParam ?? (Theme.of(context).brightness == Brightness.dark);
+    final fadeColor = isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC);
+    final bannerHeight = topPadding + 148.0;
 
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: AppColors.primaryGradient,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black12,
-            blurRadius: 6,
-            offset: Offset(0, 2),
+    final hourStr = DateFormat('hh').format(_currentTime);
+    final minuteStr = DateFormat('mm').format(_currentTime);
+    final secondStr = DateFormat('ss').format(_currentTime);
+    final ampmStr = DateFormat('a').format(_currentTime);
+    final dateFormat = DateFormat('EEE, d MMM');
+    final workingHoursText = _getTodayWorkingHoursText();
+
+    return SizedBox(
+      width: double.infinity,
+      height: bannerHeight,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. Panoramic Real Shop Banner Image (Clean & natural, no muddy ShaderMask)
+          (coverUrl != null && coverUrl.isNotEmpty)
+              ? CachedNetworkImage(
+                  imageUrl: coverUrl,
+                  width: double.infinity,
+                  height: bannerHeight,
+                  fit: BoxFit.cover,
+                  alignment: Alignment.center,
+                  placeholder: (_, _) => Image.asset(
+                    'assets/images/dashboard_banner.jpg',
+                    width: double.infinity,
+                    height: bannerHeight,
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                  ),
+                  errorWidget: (_, _, _) => Image.asset(
+                    'assets/images/dashboard_banner.jpg',
+                    width: double.infinity,
+                    height: bannerHeight,
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                  ),
+                )
+              : Image.asset(
+                  'assets/images/dashboard_banner.jpg',
+                  width: double.infinity,
+                  height: bannerHeight,
+                  fit: BoxFit.cover,
+                  alignment: Alignment.center,
+                ),
+
+          // 2. Top-down dark vignette for status bar icons & actions legibility
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: topPadding + 75,
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.70),
+                    Colors.black.withValues(alpha: 0.35),
+                    Colors.transparent,
+                  ],
+                  stops: const [0.0, 0.60, 1.0],
+                ),
+              ),
+            ),
           ),
-        ],
-      ),
-      child: SafeArea(
+
+          // 3. Bottom-up white fade effect (pure natural soft fade like home page banner)
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: 90,
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    fadeColor.withValues(alpha: 0.0),
+                    fadeColor.withValues(alpha: 0.22),
+                    fadeColor.withValues(alpha: 0.65),
+                    fadeColor.withValues(alpha: 0.95),
+                    fadeColor,
+                  ],
+                  stops: const [0.0, 0.35, 0.70, 0.90, 1.0],
+                ),
+              ),
+            ),
+          ),
+
+          // 4. Command Bar Content (extends behind transparent status bar)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
         bottom: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Row(
             children: [
-              // Left: App Logo + Clock & Date
+              // Left: App Logo + Frosted Glass Command Capsule for Clock & "Waiting orders..."
               Expanded(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    // Clean App Logo
                     Container(
-                      width: 36,
-                      height: 36,
+                      width: 38,
+                      height: 38,
                       padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(10),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.12),
+                            color: Colors.black.withValues(alpha: 0.15),
                             blurRadius: 6,
                             offset: const Offset(0, 2),
                           ),
@@ -615,28 +718,259 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
                       ),
                     ),
                     const SizedBox(width: 10),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          clockFormat.format(_currentTime),
-                          style: GoogleFonts.poppins(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                            letterSpacing: 0.3,
+                    // Timer in full primary gradient & "Waiting orders..." animated text (no card)
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          // Digital Clock: 11:55:06 PM (Crisp White with Black Shadow)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              // Hour
+                              Text(
+                                hourStr,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 17.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.3,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 5,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                    Shadow(
+                                      color: Colors.black45,
+                                      blurRadius: 10,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // Animated Pulsing Colon ':'
+                              AnimatedBuilder(
+                                animation: _pulseController,
+                                builder: (context, _) => Opacity(
+                                  opacity: 0.25 + (_pulseController.value * 0.75),
+                                  child: Text(
+                                    ':',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 17.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                      shadows: const [
+                                        Shadow(
+                                          color: Colors.black87,
+                                          blurRadius: 5,
+                                          offset: Offset(0, 1.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Minute
+                              Text(
+                                minuteStr,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 17.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.3,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 5,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                    Shadow(
+                                      color: Colors.black45,
+                                      blurRadius: 10,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // Second Colon ':'
+                              AnimatedBuilder(
+                                animation: _pulseController,
+                                builder: (context, _) => Opacity(
+                                  opacity: 0.35 + (_pulseController.value * 0.65),
+                                  child: Text(
+                                    ':',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                      shadows: const [
+                                        Shadow(
+                                          color: Colors.black87,
+                                          blurRadius: 4,
+                                          offset: Offset(0, 1),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Live Seconds (Crisp White with Black Shadow)
+                              Text(
+                                secondStr,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                  letterSpacing: 0.3,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1),
+                                    ),
+                                    Shadow(
+                                      color: Colors.black45,
+                                      blurRadius: 8,
+                                      offset: Offset(0, 1.5),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              // AM/PM (Crisp White with Black Shadow)
+                              Text(
+                                ampmStr,
+                                style: GoogleFonts.poppins(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                  letterSpacing: 0.2,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        Text(
-                          dateFormat.format(_currentTime),
-                          style: GoogleFonts.poppins(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: Colors.white.withValues(alpha: 0.9),
+                          const SizedBox(height: 1.5),
+                          // "Waiting orders ... style" animated text
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Text(
+                                'Waiting orders',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                  letterSpacing: 0.2,
+                                  shadows: const [
+                                    Shadow(
+                                      color: Colors.black87,
+                                      blurRadius: 4,
+                                      offset: Offset(0, 1),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // Animated 3-dot ellipsis: .  ..  ...
+                              SizedBox(
+                                width: 14,
+                                child: AnimatedBuilder(
+                                  animation: _pulseController,
+                                  builder: (context, _) {
+                                    final ms = DateTime.now().millisecondsSinceEpoch;
+                                    final phase = (ms % 1600) / 1600.0;
+                                    final op1 = phase < 0.25
+                                        ? (phase / 0.25)
+                                        : (phase < 0.85 ? 1.0 : (1.0 - (phase - 0.85) / 0.15));
+                                    final op2 = phase < 0.25
+                                        ? 0.0
+                                        : (phase < 0.50
+                                            ? ((phase - 0.25) / 0.25)
+                                            : (phase < 0.85 ? 1.0 : (1.0 - (phase - 0.85) / 0.15)));
+                                    final op3 = phase < 0.50
+                                        ? 0.0
+                                        : (phase < 0.75
+                                            ? ((phase - 0.50) / 0.25)
+                                            : (phase < 0.85 ? 1.0 : (1.0 - (phase - 0.85) / 0.15)));
+
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Opacity(
+                                          opacity: op1.clamp(0.0, 1.0),
+                                          child: Text(
+                                            '.',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                              shadows: const [
+                                                Shadow(
+                                                  color: Colors.black87,
+                                                  blurRadius: 3,
+                                                  offset: Offset(0, 1),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        Opacity(
+                                          opacity: op2.clamp(0.0, 1.0),
+                                          child: Text(
+                                            '.',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                              shadows: const [
+                                                Shadow(
+                                                  color: Colors.black87,
+                                                  blurRadius: 3,
+                                                  offset: Offset(0, 1),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        Opacity(
+                                          opacity: op3.clamp(0.0, 1.0),
+                                          child: Text(
+                                            '.',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                              shadows: const [
+                                                Shadow(
+                                                  color: Colors.black87,
+                                                  blurRadius: 3,
+                                                  offset: Offset(0, 1),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -676,61 +1010,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
                       size: 17,
                     ),
                   ),
-                  const SizedBox(width: 6),
 
-                  // Language Switcher Button
-                  ValueListenableBuilder<Locale>(
-                    valueListenable: LocalizationService.instance.localeNotifier,
-                    builder: (context, locale, _) {
-                      String langCode = locale.languageCode.toUpperCase();
-                      if (locale.languageCode == 'my') langCode = 'MM';
-                      return Tooltip(
-                        message: 'Language ($langCode)',
-                        child: Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () {
-                              GlobalModal.show(
-                                context: context,
-                                child: const LanguageSelectorSheet(),
-                              );
-                            },
-                            child: Container(
-                              height: 32,
-                              padding: const EdgeInsets.symmetric(horizontal: 8),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.22),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const PhosphorIcon(
-                                    PhosphorIconsRegular.globe,
-                                    color: Colors.white,
-                                    size: 15,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    langCode,
-                                    style: GoogleFonts.poppins(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.3,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
                   if (!widget.isEmbedded) ...[
                     const SizedBox(width: 8),
 
@@ -766,15 +1046,18 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
                         ),
                       ),
                     ),
+                        ],
+                      ],
+                    ),
                   ],
-                ],
+                ),
               ),
+            ),
+          ),
         ],
       ),
-    ),
-  ),
-);
-}
+    );
+  }
 
   Widget _buildTopBtn({
     required Widget icon,
@@ -793,9 +1076,16 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
             height: 32,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.22),
+              color: Colors.black.withValues(alpha: 0.30),
               shape: BoxShape.circle,
               border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.15),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1),
+                ),
+              ],
             ),
             child: icon,
           ),
@@ -874,17 +1164,23 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
     required bool hasFooterOrders,
   }) {
     return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(14, 12, 14, hasFooterOrders ? 76 : 24),
+      physics: const ClampingScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(14, 0, 14, hasFooterOrders ? 76 : 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // 1. Shop Identity Header (Shop Logo + Name + Live Status + Delivery ON/OFF)
-          _buildShopIdentityHeader(isDark),
-          const SizedBox(height: 14),
+          // "below attach card is a little bit to up style" -> Pulls up over the banner's bottom white fade
+          Transform.translate(
+            offset: const Offset(0, -36),
+            child: _buildShopIdentityHeader(isDark),
+          ),
 
           // 2. Dashboard Grid showing all states directly on the screen
-          _buildDashboardGrid(isTablet, isDark),
+          Transform.translate(
+            offset: const Offset(0, -20),
+            child: _buildDashboardGrid(isTablet, isDark),
+          ),
         ],
       ),
     );
@@ -925,7 +1221,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
         case 'PAYMENT':
           return 'တိုက်ရိုက်ပေးချေမှု';
         case 'PREPARING':
-          return 'ချက်ပြုတ်နေဆဲ';
+          return 'ပြင်ဆင်နေဆဲ';
         case 'READY_FOR_PICKUP':
           return 'အသင့်ဖြစ်ပြီ';
         case 'DELIVERING':
@@ -938,7 +1234,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
         case 'PAYMENT':
           return 'ชำระเงินอัตโนมัติ';
         case 'PREPARING':
-          return 'กำลังทำอาหาร';
+          return 'กำลังเตรียม';
         case 'READY_FOR_PICKUP':
           return 'พร้อมรับ';
         case 'DELIVERING':
@@ -951,7 +1247,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
       case 'PAYMENT':
         return 'Direct / Auto';
       case 'PREPARING':
-        return 'Cooking';
+        return 'Preparing';
       case 'READY_FOR_PICKUP':
         return 'Bagged & Ready';
       case 'DELIVERING':
@@ -1025,8 +1321,10 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: isDark ? Colors.transparent : Colors.black.withValues(alpha: 0.04),
-            blurRadius: 16,
+            color: isDark
+                ? Colors.black.withValues(alpha: 0.35)
+                : const Color(0xFF0F172A).withValues(alpha: 0.08),
+            blurRadius: 18,
             spreadRadius: 0,
             offset: const Offset(0, 6),
           ),
@@ -1118,16 +1416,21 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> {
                             ),
                           ),
                           if (_shopProfile?.isVerified == true)
-                            const WidgetSpan(
+                            WidgetSpan(
                               alignment: PlaceholderAlignment.middle,
                               child: Padding(
-                                padding: EdgeInsets.only(left: 6),
+                                padding: const EdgeInsets.only(left: 6),
                                 child: Tooltip(
                                   message: 'Verified Shop',
-                                  child: PhosphorIcon(
-                                    PhosphorIconsFill.sealCheck,
-                                    size: 18,
-                                    color: Color(0xFF38BDF8),
+                                  child: ShaderMask(
+                                    blendMode: BlendMode.srcIn,
+                                    shaderCallback: (bounds) =>
+                                        AppColors.primaryGradient.createShader(bounds),
+                                    child: const PhosphorIcon(
+                                      PhosphorIconsFill.sealCheck,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
                               ),

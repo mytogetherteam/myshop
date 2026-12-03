@@ -14,6 +14,8 @@ import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:my_shop/core/localization/app_localizations.dart';
 import 'package:my_shop/features/chat/data/models/chat_model.dart';
+import 'package:my_shop/features/chat/data/models/chat_translation_model.dart';
+import 'package:my_shop/features/chat/presentation/widgets/chat_translation_popover.dart';
 import 'package:my_shop/features/chat/data/models/chat_window.dart';
 import 'package:my_shop/features/chat/data/services/chat_service.dart';
 import 'package:my_shop/features/chat/data/services/chat_unread_controller.dart';
@@ -66,6 +68,31 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
   /// yet (id 0). It's assigned once the first message creates it.
   late int _conversationId = widget.conversation.id;
   int get _orderId => widget.conversation.orderId;
+
+  /// Cache translated results by message ID or content to avoid re-fetching
+  final Map<String, ChatTranslationResult> _translationCache = {};
+
+  void _openTranslationModal(ChatMessage message) {
+    final content = message.content?.trim() ?? '';
+    if (content.isEmpty) return;
+
+    final cacheKey = message.id.isNotEmpty
+        ? message.id
+        : content;
+
+    ChatTranslationPopover.show(
+      context,
+      text: content,
+      initialResult: _translationCache[cacheKey],
+      onTranslate: (text) async {
+        final res = await ChatService.instance.translateMessage(text);
+        if (res != null) {
+          _translationCache[cacheKey] = res;
+        }
+        return res;
+      },
+    );
+  }
 
   @override
   void initState() {
@@ -656,7 +683,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
     if (message.isDeleted) return;
 
     final urlRegExp = RegExp(
-      r'(?:(?:https?|ftp)://)?[\w/\-?=%.]+\.[\w/\-?=%.]+',
+      r'(?:(?:https?|ftp)://)?[\w/\-?=%.&,+#]+\.[\w/\-?=%.&,+#]+',
     );
     final matches = urlRegExp.allMatches(message.content ?? '');
     final urls = matches.map((m) => m.group(0)!).toList();
@@ -671,7 +698,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(height: 8),
-            if (message.kind == ChatMessageKind.text)
+            if (message.kind == ChatMessageKind.text ||
+                message.kind == ChatMessageKind.system)
               ListTile(
                 leading: Icon(Icons.copy_rounded, color: Color(0xFF475569)),
                 title: Text(
@@ -682,6 +710,31 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
                   Clipboard.setData(ClipboardData(text: message.content ?? ''));
                   Navigator.pop(ctx);
                   _showSnack('Copied to clipboard');
+                },
+              ),
+            if ((message.kind == ChatMessageKind.text ||
+                    message.kind == ChatMessageKind.system) &&
+                (message.content?.trim().isNotEmpty ?? false))
+              ListTile(
+                leading: const Icon(Icons.translate_rounded, color: AppColors.primary),
+                title: Text(
+                  'Translate (ဘာသာပြန် / แปลภาษา)',
+                  style: GoogleFonts.poppins(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF1E293B),
+                  ),
+                ),
+                subtitle: Text(
+                  '3 Languages: Myanmar 🇲🇲 • Thai 🇹🇭 • English 🇬🇧',
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    color: const Color(0xFF64748B),
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openTranslationModal(message);
                 },
               ),
             for (var url in urls)
@@ -843,7 +896,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
       if (mounted) {
         AppDialog.showToast(
           context,
-          'Could not start the call',
+          session.lastErrorMessage ?? 'Could not start the call',
           isError: true,
         );
       }
@@ -1426,6 +1479,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
 
             // Centered Card Container: Gray Glass Style like Web
             GestureDetector(
+              onTap: (!message.isDeleted && (message.content?.trim().isNotEmpty ?? false))
+                  ? () => _openTranslationModal(message)
+                  : null,
               onLongPress: () => _showMessageActions(message),
               child: Container(
                 constraints: BoxConstraints(
@@ -1493,6 +1549,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               GestureDetector(
+                onTap: (!message.isDeleted && (message.content?.trim().isNotEmpty ?? false))
+                    ? () => _openTranslationModal(message)
+                    : null,
                 onLongPress: () => _showMessageActions(message),
                 child: Container(
                   constraints: BoxConstraints(
@@ -1634,7 +1693,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
     }
 
     final urlRegExp = RegExp(
-      r'(?:(?:https?|ftp)://)?[\w/\-?=%.]+\.[\w/\-?=%.]+',
+      r'(?:(?:https?|ftp)://)?[\w/\-?=%.&,+#]+\.[\w/\-?=%.&,+#]+',
     );
     final urls = urlRegExp
         .allMatches(message.content ?? '')
@@ -1715,6 +1774,33 @@ class _ChatDetailScreenState extends State<ChatDetailScreen>
           _formatMessageTime(message.createdAt),
           style: ChatUiTokens.meta(color: mutedColor),
         ),
+        if ((message.content?.trim().isNotEmpty ?? false) && !message.isDeleted) ...[
+          const SizedBox(width: 6),
+          InkWell(
+            onTap: () => _openTranslationModal(message),
+            borderRadius: BorderRadius.circular(4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.g_translate_rounded,
+                    size: 13,
+                    color: isMe ? Colors.white.withValues(alpha: 0.85) : AppColors.primary,
+                  ),
+                  const SizedBox(width: 2),
+                  Text(
+                    'Translate',
+                    style: ChatUiTokens.meta(
+                      color: isMe ? Colors.white.withValues(alpha: 0.85) : AppColors.primary,
+                    ).copyWith(fontSize: 10, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (isMe) ...[
           SizedBox(width: 4),
           Icon(
