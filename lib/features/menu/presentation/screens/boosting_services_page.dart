@@ -1,9 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
-import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
+import 'package:my_shop/core/network/api_helper.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:my_shop/features/plans/data/models/subscription_model.dart';
@@ -11,7 +10,11 @@ import 'package:my_shop/features/plans/data/services/subscription_service.dart';
 import 'package:my_shop/features/profile/presentation/screens/help_support_page.dart';
 import 'package:my_shop/features/profile/presentation/screens/shop_story_page.dart';
 import 'package:my_shop/features/job_posts/presentation/screens/job_posts_page.dart';
-import 'package:my_shop/features/menu/presentation/screens/manage_shop_menu_page.dart';
+import 'package:my_shop/features/menu/data/models/visibility_boost.dart';
+import 'package:my_shop/features/menu/data/services/visibility_boost_service.dart';
+import 'package:my_shop/features/menu/presentation/visibility_boost_flow.dart';
+import 'package:my_shop/features/flash_events/data/models/flash_event_model.dart';
+import 'package:my_shop/features/flash_events/presentation/screens/flash_events_page.dart';
 
 class BoostingServicesPage extends StatefulWidget {
   final SubscriptionModel? currentSubscription;
@@ -31,7 +34,10 @@ class BoostingServicesPage extends StatefulWidget {
 
 class _BoostingServicesPageState extends State<BoostingServicesPage> {
   final SubscriptionService _subscriptionService = SubscriptionService();
+  final VisibilityBoostService _boostService = VisibilityBoostService();
   SubscriptionModel? _currentSubscription;
+  VisibilityBoost? _boost;
+  String? _boostError;
   bool _isLoading = false;
 
   @override
@@ -40,6 +46,28 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
     _currentSubscription = widget.currentSubscription;
     if (_currentSubscription == null) {
       _loadSubscription();
+    }
+    _loadBoost();
+  }
+
+  Future<void> _reload() => Future.wait([_loadSubscription(), _loadBoost()]);
+
+  Future<void> _loadBoost() async {
+    try {
+      final boost = await _boostService.getStatus();
+      if (mounted) {
+        setState(() {
+          _boost = boost;
+          _boostError = null;
+        });
+      }
+    } on ApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _boost = null;
+          _boostError = apiErrorText(error);
+        });
+      }
     }
   }
 
@@ -72,25 +100,6 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
     return defaultText;
   }
 
-  void _triggerInstantBoost() {
-    HapticFeedback.mediumImpact();
-    AppDialog.showConfirm(
-      context,
-      title: 'Boost Shop Visibility',
-      message:
-          'Boosting raises your restaurant’s trending score on the MyTogether consumer app by +10 for 24 hours to maximize customer discovery.\n\nWould you like to activate this boost now?',
-      confirmLabel: 'Confirm Boost',
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        HapticFeedback.lightImpact();
-        AppDialog.showToast(
-          context,
-          'Shop Visibility Boost activated! Trending score updated.',
-        );
-      }
-    });
-  }
-
   void _showBoostDetailDialog({
     required String title,
     required String description,
@@ -100,6 +109,8 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
     required List<Color> gradientColors,
     VoidCallback? onDirectAction,
     String? directActionLabel,
+    String? statusLabel,
+    bool offerSubscribe = true,
   }) {
     final quota = _getQuota(featureKey);
     final hasActiveSub =
@@ -192,11 +203,12 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            quota != null
-                                ? (quota.isUnlimited
-                                    ? 'Unlimited Plan Quota'
-                                    : 'Limit: ${quota.limit} ${quota.period ?? ''}')
-                                : 'Available via Plan',
+                            statusLabel ??
+                                (quota != null
+                                    ? (quota.isUnlimited
+                                        ? 'Unlimited Plan Quota'
+                                        : 'Limit: ${quota.limit} ${quota.period ?? ''}')
+                                    : 'Available via Plan'),
                             style: GoogleFonts.poppins(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -268,7 +280,7 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                 ),
                 const SizedBox(height: 10),
               ],
-              if (!hasActiveSub) ...[
+              if (offerSubscribe && !hasActiveSub) ...[
                 PrimaryGradientButton(
                   height: 50,
                   text: 'Subscribe to Unlock',
@@ -348,8 +360,17 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           onPressed: () => Navigator.pop(context),
         ),
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadSubscription,
+      body: Column(
+        children: [
+          if (_isLoading)
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: AppColors.primary,
+              backgroundColor: Colors.transparent,
+            ),
+          Expanded(
+            child: RefreshIndicator(
+        onRefresh: _reload,
         color: AppColors.primary,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
@@ -360,49 +381,73 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
             // Service 1: Shop Visibility Boost
             _buildBoostingCard(
               title: 'Shop Visibility Boost',
-              subtitle: 'Increase trending score for top spot in search & explore',
-              quotaText: _quotaLabel('BOOSTING', defaultText: 'Boost Ranking'),
+              subtitle: _boostError != null
+                  ? 'Could not load the boost status. Pull to try again.'
+                  : _boost?.active == true && _boost?.endsAt != null
+                      ? 'On until ${formatBoostUntil(_boost!.endsAt!)}'
+                      : 'An admin can put this shop on the trending list for 24 hours',
+              quotaText: _boostError != null
+                  ? 'Unavailable'
+                  : _boost?.active == true
+                      ? 'On'
+                      : 'Admin only',
               icon: PhosphorIconsFill.trendUp,
               gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
               badgeText: 'Trending',
-              actionLabel: 'Boost Now',
+              actionLabel: 'View',
               isDark: isDark,
               onTap: () => _showBoostDetailDialog(
                 title: 'Shop Visibility Boost',
-                description:
-                    'Boosts your shop’s trending score on the MyTogether consumer app by +10 points for 24 hours. This raises your shop to the top of search rankings and the Discover page.',
-                benefit: 'Attracts up to 3× more impressions and customer clicks.',
+                description: _boostError != null
+                    ? _boostError!
+                    : _boost?.active == true && _boost?.endsAt != null
+                        ? 'This shop is above shops that are not boosted until ${formatBoostUntil(_boost!.endsAt!)}. Only an admin can turn a boost on.'
+                        : 'Only an admin can turn this on. It puts this shop above shops that are not boosted, for 24 hours, on the customer trending list.',
+                benefit: 'A shop cannot start its own boost, and a boost does not use a plan credit.',
                 featureKey: 'BOOSTING',
                 icon: PhosphorIconsFill.trendUp,
                 gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
-                directActionLabel: 'Boost Shop Now',
-                onDirectAction: _triggerInstantBoost,
+                statusLabel: _boostError != null
+                    ? 'Could not load'
+                    : _boost?.active == true
+                        ? 'Boosted by admin'
+                        : 'Admin only',
+                offerSubscribe: false,
               ),
             ),
             const SizedBox(height: 12),
 
-            // Service 2: Flash Drop Push Alert
             _buildBoostingCard(
-              title: 'Flash Drop Push Alert',
-              subtitle: 'Broadcast sudden discount push alert to nearby customers',
-              quotaText: _quotaLabel('FLASH_DROP', defaultText: 'Push Alert'),
+              title: 'Flash Drop',
+              subtitle: 'Hidden until it starts, then customers can order it',
+              quotaText: _quotaLabel('FLASH_DROP', defaultText: 'Flash Drop'),
               icon: PhosphorIconsFill.lightning,
               gradientColors: [const Color(0xFFF59E0B), const Color(0xFFEF4444)],
-              badgeText: 'High Clicks',
-              actionLabel: 'Launch',
+              badgeText: 'Drop',
+              actionLabel: 'Manage',
               isDark: isDark,
-              onTap: () => _showBoostDetailDialog(
-                title: 'Flash Drop Push Alert',
-                description:
-                    'Sends an urgent push alert to active diners within your delivery radius offering a limited-time flash discount on featured menu items.',
-                benefit: 'Triggers immediate impulse orders during lunch and dinner peaks.',
-                featureKey: 'FLASH_DROP',
-                icon: PhosphorIconsFill.lightning,
-                gradientColors: [const Color(0xFFF59E0B), const Color(0xFFEF4444)],
-                directActionLabel: 'Open Shop Menu',
-                onDirectAction: () => Navigator.push(
-                  context,
-                  CupertinoPageRoute(builder: (_) => const ManageShopMenuPage()),
+              onTap: () => Navigator.push(
+                context,
+                CupertinoPageRoute(
+                  builder: (_) => const FlashEventsPage(kind: ShopFlashKind.drop),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            _buildBoostingCard(
+              title: 'Flash Sale',
+              subtitle: 'Visible early, and orderable once it starts',
+              quotaText: _quotaLabel('FLASH_DEAL', defaultText: 'Flash Sale'),
+              icon: PhosphorIconsFill.tag,
+              gradientColors: [const Color(0xFFEC4899), const Color(0xFF8B5CF6)],
+              badgeText: 'Sale',
+              actionLabel: 'Manage',
+              isDark: isDark,
+              onTap: () => Navigator.push(
+                context,
+                CupertinoPageRoute(
+                  builder: (_) => const FlashEventsPage(kind: ShopFlashKind.deal),
                 ),
               ),
             ),
@@ -505,6 +550,9 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           ],
         ),
       ),
+            ),
+          ],
+        ),
     );
   }
 
@@ -575,8 +623,8 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           const SizedBox(height: 10),
           Text(
             isActive
-                ? 'Your boosting and advertising features are active. Tap any service below to launch or view benefits.'
-                : 'Subscribe to a merchant plan to unlock instant boost quotas, push drops, and banner slots.',
+                ? 'Flash drops and flash sales are available on this plan. A visibility boost is turned on by an admin.'
+                : 'Subscribe to a merchant plan to create flash drops and flash sales. A visibility boost is turned on by an admin.',
             style: GoogleFonts.poppins(
               fontSize: 12,
               color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),

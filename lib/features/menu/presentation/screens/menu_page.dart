@@ -34,6 +34,7 @@ import 'package:my_shop/features/printer/data/services/printer_storage_service.d
 import 'package:my_shop/features/profile/presentation/screens/delivery_rules_policy_page.dart';
 import 'package:my_shop/features/posts/presentation/screens/shop_posts_page.dart';
 import 'package:my_shop/features/menu/presentation/screens/manage_shop_menu_page.dart';
+import 'package:my_shop/features/menu/presentation/screens/boosting_services_page.dart';
 import 'package:my_shop/features/notifications/presentation/widgets/notification_badge_icon.dart';
 
 class MenuPage extends StatefulWidget {
@@ -258,25 +259,6 @@ class MenuPageState extends State<MenuPage>
     }
   }
 
-  void _triggerInstantBoost() {
-    HapticFeedback.mediumImpact();
-    AppDialog.showConfirm(
-      context,
-      title: 'Shop Visibility Boost',
-      message:
-          'Boosting raises your restaurant’s trending score on the MyTogether consumer app by +10 for 24 hours to maximize customer discovery.\n\nWould you like to activate this boost now?',
-      confirmLabel: 'Confirm Boost',
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
-        HapticFeedback.lightImpact();
-        AppDialog.showToast(
-          context,
-          'Shop Visibility Boost activated! Trending score updated.',
-        );
-      }
-    });
-  }
-
   // ignore: unused_element
   void _showVisibilityBoostDetail() {
     final hasActiveSub =
@@ -385,7 +367,7 @@ class MenuPageState extends State<MenuPage>
               ),
               const SizedBox(height: 18),
               Text(
-                'Boosts your restaurant’s trending score on the MyTogether consumer app by +10 points for 24 hours. This raises your shop to the top of search rankings and the Discover page.',
+                'Only an admin can boost this shop. A boost raises it on the customer trending list for 24 hours.',
                 style: GoogleFonts.poppins(
                   fontSize: 13,
                   height: 1.5,
@@ -432,11 +414,8 @@ class MenuPageState extends State<MenuPage>
               const SizedBox(height: 22),
               PrimaryGradientButton(
                 height: 50,
-                text: 'Boost Shop Now',
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _triggerInstantBoost();
-                },
+                text: 'Only an admin can boost',
+                onPressed: () => Navigator.pop(ctx),
               ),
               const SizedBox(height: 10),
               if (!hasActiveSub) ...[
@@ -1307,28 +1286,49 @@ class MenuPageState extends State<MenuPage>
   Widget _buildGrowthMarketingSection(AppLocalizations? t, bool isDark) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(
+      child: Column(
         children: [
-          Expanded(
-            child: _buildOperationCard(
-              isDark: isDark,
-              icon: Icons.auto_stories_rounded,
-              title: t?.translate('service_story') ?? 'Shop Story',
-              onTap: () => Navigator.push(
-                context,
-                CupertinoPageRoute(builder: (_) => const ShopStoryPage()),
+          Row(
+            children: [
+              Expanded(
+                child: _buildOperationCard(
+                  isDark: isDark,
+                  icon: Icons.auto_stories_rounded,
+                  title: t?.translate('service_story') ?? 'Shop Story',
+                  onTap: () => Navigator.push(
+                    context,
+                    CupertinoPageRoute(builder: (_) => const ShopStoryPage()),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildOperationCard(
+                  isDark: isDark,
+                  icon: PhosphorIconsFill.briefcase,
+                  title: t?.translate('service_job_posts') ?? 'Job Posts',
+                  onTap: () => Navigator.push(
+                    context,
+                    CupertinoPageRoute(builder: (_) => const JobPostsPage()),
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: _buildOperationCard(
-              isDark: isDark,
-              icon: PhosphorIconsFill.briefcase,
-              title: t?.translate('service_job_posts') ?? 'Job Posts',
-              onTap: () => Navigator.push(
-                context,
-                CupertinoPageRoute(builder: (_) => const JobPostsPage()),
+          const SizedBox(height: 12),
+          _buildOperationCard(
+            isDark: isDark,
+            icon: PhosphorIconsFill.trendUp,
+            title: 'Boost & Flash',
+            onTap: () => Navigator.push(
+              context,
+              CupertinoPageRoute(
+                builder: (_) => BoostingServicesPage(
+                  currentSubscription: _currentSubscription,
+                  onRefresh: () {
+                    _loadData();
+                  },
+                ),
               ),
             ),
           ),

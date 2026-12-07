@@ -108,6 +108,10 @@ class _PlansPageState extends State<PlansPage> {
 
   Future<void> _onCta(PlanModel plan) async {
     final t = AppLocalizations.of(context);
+    final current = _currentSubscription;
+    if (current != null && current.isActive && current.planId == plan.id) {
+      return;
+    }
     if (plan.isCustomPricing) {
       await Navigator.push(
         context,
@@ -180,7 +184,7 @@ class _PlansPageState extends State<PlansPage> {
                   Skeleton(height: 280, borderRadius: 20),
                 ],
               )
-            : _plans.isEmpty
+            : _plans.isEmpty && _currentSubscription?.isActive != true
                 ? ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
@@ -239,27 +243,94 @@ class _PlansPageState extends State<PlansPage> {
                         const SizedBox(height: 16),
                         _buildSubscriptionBanner(t, isDark),
                       ],
-                      if (_anyHasAnnual) ...[
+                      if (_anyHasAnnual && _currentSubscription?.isActive != true) ...[
                         const SizedBox(height: 20),
                         _buildBillingToggle(t, isDark),
                       ],
                       const SizedBox(height: 20),
-                      ..._plans.map(
-                        (plan) => Padding(
-                          padding: const EdgeInsets.only(bottom: 16),
-                          child: _PlanCard(
-                            plan: plan,
-                            annualBilling: _annualBilling,
-                            priceFormat: _priceFormat,
-                            isCurrent: _currentSubscription?.planId == plan.id,
-                            onCta: () => _onCta(plan),
+                      if (_loadFailed) ...[
+                        Text(
+                          t?.translate('plans_load_failed_desc') ??
+                              'Pull to refresh and try again.',
+                          style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            color: Theme.of(context).textTheme.bodySmall?.color,
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 12),
+                      ],
+                      ..._planSections(t, isDark),
                     ],
                   ),
       ),
     );
+  }
+
+  List<Widget> _planSections(AppLocalizations? t, bool isDark) {
+    final current =
+        _currentSubscription != null && _currentSubscription!.isActive
+            ? _currentSubscription
+            : null;
+    final bought = current == null
+        ? const <PlanModel>[]
+        : _plans.where((plan) => plan.id == current.planId).toList();
+    final others = current == null
+        ? _plans
+        : _plans.where((plan) => plan.id != current.planId).toList();
+
+    Widget card(PlanModel plan, {SubscriptionModel? purchased}) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: _PlanCard(
+          plan: plan,
+          annualBilling: _annualBilling,
+          priceFormat: _priceFormat,
+          isCurrent: purchased != null,
+          purchased: purchased,
+          showChangeHint: others.isNotEmpty,
+          onCta: () => _onCta(plan),
+        ),
+      );
+    }
+
+    final children = <Widget>[];
+    if (current != null) {
+      children.add(
+        _SectionLabel(
+          text: t?.translate('plans_your_shop_plan') ?? "Your shop's plan",
+        ),
+      );
+      if (bought.isEmpty) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: _BoughtPlanSummary(
+              subscription: current,
+              showChangeHint: others.isNotEmpty,
+            ),
+          ),
+        );
+      } else {
+        children.add(card(bought.first, purchased: current));
+      }
+      if (others.isNotEmpty) {
+        children.add(
+          _SectionLabel(
+            text: t?.translate('plans_other_plans') ?? 'Other plans',
+          ),
+        );
+        if (_anyHasAnnual) {
+          children.add(
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: _buildBillingToggle(t, isDark),
+            ),
+          );
+        }
+      }
+    }
+    children.addAll(others.map((plan) => card(plan)));
+    return children;
   }
 
   Widget _buildSubscriptionBanner(AppLocalizations? t, bool isDark) {
@@ -534,11 +605,112 @@ class _BillingChip extends StatelessWidget {
   }
 }
 
+class _SectionLabel extends StatelessWidget {
+  final String text;
+
+  const _SectionLabel({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(
+        text,
+        style: GoogleFonts.poppins(
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+          color: Theme.of(context).textTheme.bodyLarge?.color,
+        ),
+      ),
+    );
+  }
+}
+
+bool _isAnnualPeriod(String period) {
+  switch (period.toUpperCase()) {
+    case 'YEARLY':
+    case 'ANNUALLY':
+    case 'ANNUAL':
+      return true;
+    default:
+      return false;
+  }
+}
+
+class _BoughtPlanSummary extends StatelessWidget {
+  final SubscriptionModel subscription;
+  final bool showChangeHint;
+
+  const _BoughtPlanSummary({
+    required this.subscription,
+    this.showChangeHint = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppLocalizations.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final annual = _isAnnualPeriod(subscription.billingPeriod);
+    final days = subscription.daysRemaining;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF10B981), width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            subscription.planName,
+            style: GoogleFonts.poppins(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            annual
+                ? (t?.translate('plans_billed_annually') ?? 'Billed annually')
+                : (t?.translate('plans_billed_monthly') ?? 'Billed monthly'),
+            style: GoogleFonts.poppins(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: Theme.of(context).textTheme.bodySmall?.color,
+            ),
+          ),
+          if (days != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              (t?.translate('plans_days_remaining') ?? '{days} days remaining')
+                  .replaceAll('{days}', '$days'),
+              style: GoogleFonts.poppins(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF10B981),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          _ReadOnlyPlanNote(
+            subscription: subscription,
+            showChangeHint: showChangeHint,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _PlanCard extends StatelessWidget {
   final PlanModel plan;
   final bool annualBilling;
   final NumberFormat priceFormat;
   final bool isCurrent;
+  final SubscriptionModel? purchased;
+  final bool showChangeHint;
   final VoidCallback onCta;
 
   const _PlanCard({
@@ -546,6 +718,8 @@ class _PlanCard extends StatelessWidget {
     required this.annualBilling,
     required this.priceFormat,
     required this.isCurrent,
+    this.purchased,
+    this.showChangeHint = false,
     required this.onCta,
   });
 
@@ -553,20 +727,33 @@ class _PlanCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final amount = plan.displayMonthlyAmount(annual: annualBilling);
+    final boughtAnnual = purchased != null &&
+        _isAnnualPeriod(purchased!.billingPeriod);
+    final showAnnual = purchased != null ? boughtAnnual : annualBilling;
+    final amount = purchased == null
+        ? plan.displayMonthlyAmount(annual: showAnnual)
+        : (purchased!.amount ??
+            (boughtAnnual
+                ? plan.chargeAmount(annual: true)
+                : plan.displayMonthlyAmount(annual: false)));
+    final periodLabel = purchased != null && boughtAnnual
+        ? (t?.translate('plans_per_year') ?? '/ year')
+        : (t?.translate('plans_per_month') ?? '/ mo');
     final showAnnualSubtext =
-        annualBilling && !plan.isCustomPricing && plan.hasAnnualPricing;
+        purchased == null && showAnnual && !plan.isCustomPricing;
 
     return Container(
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : Colors.white,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: isCurrent || plan.isPopular
-              ? AppColors.primary.withValues(alpha: 0.55)
-              : (isDark
-                  ? Colors.white.withValues(alpha: 0.06)
-                  : AppColors.outlineVariant),
+          color: isCurrent
+              ? const Color(0xFF10B981)
+              : plan.isPopular
+                  ? AppColors.primary.withValues(alpha: 0.55)
+                  : (isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : AppColors.outlineVariant),
           width: (isCurrent || plan.isPopular) ? 1.5 : 1,
         ),
         boxShadow: [
@@ -657,7 +844,7 @@ class _PlanCard extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 4),
                         child: Text(
-                          t?.translate('plans_per_month') ?? '/ mo',
+                          periodLabel,
                           style: GoogleFonts.poppins(
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
@@ -668,7 +855,21 @@ class _PlanCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                if (showAnnualSubtext) ...[
+                if (purchased != null && !plan.isCustomPricing) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    boughtAnnual
+                        ? (t?.translate('plans_billed_annually') ??
+                            'Billed annually')
+                        : (t?.translate('plans_billed_monthly') ??
+                            'Billed monthly'),
+                    style: GoogleFonts.poppins(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF10B981),
+                    ),
+                  ),
+                ] else if (showAnnualSubtext) ...[
                   const SizedBox(height: 4),
                   Text(
                     t?.translate('plans_billed_annually') ?? 'Billed annually',
@@ -683,6 +884,11 @@ class _PlanCard extends StatelessWidget {
                     plan.highlights.isNotEmpty) ...[
                   const SizedBox(height: 18),
                   ...plan.featureValues.map((feature) {
+                    final choosing = purchased != null &&
+                        !feature.isChooseAll &&
+                        (feature.chooseCount ?? 0) > 0 &&
+                        feature.offeredOptions.isNotEmpty;
+                    if (choosing) return const SizedBox.shrink();
                     final line = feature.displayLine;
                     if (line.isEmpty) return const SizedBox.shrink();
                     return Padding(
@@ -691,7 +897,8 @@ class _PlanCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _FeatureRow(text: line),
-                          if (feature.offeredOptions.isNotEmpty)
+                          if (purchased == null &&
+                              feature.offeredOptions.isNotEmpty)
                             ...feature.offeredOptions.map(
                               (option) => Padding(
                                 padding:
@@ -723,8 +930,26 @@ class _PlanCard extends StatelessWidget {
                     );
                   }),
                 ],
+                if (purchased != null && purchased!.options.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...purchased!.options.map((option) {
+                    final text = option.optionText?.trim();
+                    if (text == null || text.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _FeatureRow(text: text),
+                    );
+                  }),
+                ],
                 const SizedBox(height: 8),
-                if (isCurrent)
+                if (isCurrent && purchased != null)
+                  _ReadOnlyPlanNote(
+                    subscription: purchased!,
+                    showChangeHint: showChangeHint,
+                  )
+                else if (isCurrent)
                   Container(
                     width: double.infinity,
                     height: 54,
@@ -774,7 +999,8 @@ class _PlanCard extends StatelessWidget {
                 ),
                 child: Text(
                   isCurrent
-                      ? (t?.translate('plans_current_badge') ?? 'Current')
+                      ? (t?.translate('plans_your_shop_plan') ??
+                          "Your shop's plan")
                       : (t?.translate('plans_most_popular') ?? 'Most Popular'),
                   style: GoogleFonts.poppins(
                     fontSize: 11,
@@ -784,6 +1010,80 @@ class _PlanCard extends StatelessWidget {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReadOnlyPlanNote extends StatelessWidget {
+  final SubscriptionModel subscription;
+  final bool showChangeHint;
+
+  const _ReadOnlyPlanNote({
+    required this.subscription,
+    this.showChangeHint = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppLocalizations.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent =
+        isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
+    final days = subscription.daysRemaining;
+    final until = subscription.endDate == null
+        ? null
+        : DateFormat('d MMM yyyy').format(subscription.endDate!.toLocal());
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10B981).withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            t?.translate('plans_bought_this') ??
+                'This is the plan your shop bought',
+            style: GoogleFonts.poppins(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: accent,
+            ),
+          ),
+          if (showChangeHint) ...[
+            const SizedBox(height: 4),
+            Text(
+              t?.translate('plans_bought_readonly') ??
+                  'This purchase stays as it is. Another plan can be bought from the list below.',
+              style: GoogleFonts.poppins(
+                fontSize: 12,
+                height: 1.4,
+                color: Theme.of(context).textTheme.bodySmall?.color,
+              ),
+            ),
+          ],
+          if (days != null || until != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              [
+                if (days != null)
+                  (t?.translate('plans_days_remaining') ??
+                          '{days} days remaining')
+                      .replaceAll('{days}', '$days'),
+                if (until != null) 'Until $until',
+              ].join(' · '),
+              style: GoogleFonts.poppins(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: accent,
+              ),
+            ),
+          ],
         ],
       ),
     );
