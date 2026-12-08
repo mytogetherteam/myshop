@@ -170,7 +170,7 @@ class _FlashEventsPageState extends State<FlashEventsPage> {
                 Text(
                   _isDrop
                       ? 'A drop stays hidden until it starts. Customers can order the dishes while it is live. Creating one uses a Flash Drop credit.'
-                      : 'A sale can be seen before it starts, and ordered while it is live. Nearby customers get one notice in the last hour. Creating one uses a Flash Sale credit.',
+                      : 'A sale stays hidden until it starts. Customers can order the dishes while it is live. Creating one uses a Flash Sale credit.',
                   style: GoogleFonts.poppins(
                     fontSize: 12.5,
                     height: 1.45,

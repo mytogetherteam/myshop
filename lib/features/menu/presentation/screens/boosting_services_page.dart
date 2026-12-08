@@ -7,6 +7,7 @@ import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:my_shop/features/plans/data/models/subscription_model.dart';
 import 'package:my_shop/features/plans/data/services/subscription_service.dart';
+import 'package:my_shop/features/plans/presentation/screens/plans_page.dart';
 import 'package:my_shop/features/profile/presentation/screens/help_support_page.dart';
 import 'package:my_shop/features/profile/presentation/screens/shop_story_page.dart';
 import 'package:my_shop/features/job_posts/presentation/screens/job_posts_page.dart';
@@ -318,8 +319,11 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                   text: 'Subscribe to Unlock',
                   onPressed: () {
                     Navigator.pop(ctx);
-                    Navigator.pop(context); // Back to dashboard to view plans
-                    widget.onOpenPlans?.call();
+                    if (widget.onOpenPlans != null) {
+                      widget.onOpenPlans!();
+                    } else {
+                      _openPlans();
+                    }
                   },
                 ),
                 const SizedBox(height: 10),
@@ -477,7 +481,7 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
 
             _buildBoostingCard(
               title: 'Flash Sale',
-              subtitle: 'Visible early, and orderable once it starts',
+              subtitle: 'Hidden until it starts, then customers can order it',
               quotaText: _quotaLabel('FLASH_DEAL', defaultText: 'Flash Sale'),
               icon: PhosphorIconsFill.tag,
               gradientColors: [const Color(0xFFEC4899), const Color(0xFF8B5CF6)],
@@ -596,32 +600,44 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
     );
   }
 
+  Future<void> _openPlans() async {
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(builder: (_) => const PlansPage()),
+    );
+    if (!mounted) return;
+    await _loadSubscription();
+    widget.onRefresh?.call();
+  }
+
   Widget _buildQuotaSummaryCard(bool isDark) {
     final sub = _currentSubscription;
     final planName = sub?.plan?.nameEn ?? 'Free Tier';
     final isActive = sub?.isActive == true;
 
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            AppColors.primary.withValues(alpha: 0.12),
-            const Color(0xFFFB923C).withValues(alpha: 0.08),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        onTap: _openPlans,
+        child: Ink(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                AppColors.primary.withValues(alpha: 0.12),
+                const Color(0xFFFB923C).withValues(alpha: 0.08),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: AppColors.primary.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
@@ -631,47 +647,71 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    planName,
-                    style: GoogleFonts.poppins(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                  Expanded(
+                    child: Text(
+                      planName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: isActive
+                          ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                          : Colors.orange.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isActive ? 'Active Plan' : 'No Active Plan',
+                      style: GoogleFonts.poppins(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: isActive ? const Color(0xFF10B981) : Colors.orange,
+                      ),
                     ),
                   ),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isActive
-                      ? const Color(0xFF10B981).withValues(alpha: 0.15)
-                      : Colors.orange.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
+              const SizedBox(height: 10),
+              Text(
+                isActive
+                    ? 'Flash drops, flash sales, and a visibility boost are available on this plan.'
+                    : 'Subscribe to a merchant plan to create flash drops and flash sales, and to boost this shop.',
+                style: GoogleFonts.poppins(
+                  fontSize: 12,
+                  color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
+                  height: 1.45,
                 ),
-                child: Text(
-                  isActive ? 'Active Plan' : 'No Active Plan',
-                  style: GoogleFonts.poppins(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isActive ? const Color(0xFF10B981) : Colors.orange,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Text(
+                    'See other plans',
+                    style: GoogleFonts.poppins(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 4),
+                  const Icon(
+                    PhosphorIconsBold.caretRight,
+                    size: 14,
+                    color: AppColors.primary,
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            isActive
-                ? 'Flash drops, flash sales, and a visibility boost are available on this plan.'
-                : 'Subscribe to a merchant plan to create flash drops and flash sales, and to boost this shop.',
-            style: GoogleFonts.poppins(
-              fontSize: 12,
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
-              height: 1.45,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -336,9 +336,7 @@ class _FlashEventEditorPageState extends State<FlashEventEditorPage> {
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                         children: [
                           Text(
-                            _isDrop
-                                ? 'Hidden until the start time, then customers can order these dishes.'
-                                : 'Shown before it starts. Customers can order once it is live.',
+                            'Hidden until the start time, then customers can order these dishes.',
                             style: GoogleFonts.poppins(
                               fontSize: 12.5,
                               height: 1.45,
