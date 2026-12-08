@@ -39,6 +39,7 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
   VisibilityBoost? _boost;
   String? _boostError;
   bool _isLoading = false;
+  bool _startingBoost = false;
 
   @override
   void initState() {
@@ -68,6 +69,37 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           _boostError = apiErrorText(error);
         });
       }
+    }
+  }
+
+  Future<void> _startBoost() async {
+    if (_startingBoost) return;
+    setState(() => _startingBoost = true);
+    try {
+      final boost = await _boostService.start();
+      if (!mounted) return;
+      setState(() {
+        _boost = boost;
+        _boostError = null;
+        _startingBoost = false;
+      });
+      final until = boost.endsAt;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            until == null
+                ? 'This shop is on the trending list for 24 hours.'
+                : 'This shop is on the trending list until ${formatBoostUntil(until)}.',
+          ),
+        ),
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _startingBoost = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(apiErrorText(error))),
+      );
+      await _loadBoost();
     }
   }
 
@@ -385,34 +417,42 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                   ? 'Could not load the boost status. Pull to try again.'
                   : _boost?.active == true && _boost?.endsAt != null
                       ? 'On until ${formatBoostUntil(_boost!.endsAt!)}'
-                      : 'An admin can put this shop on the trending list for 24 hours',
+                      : 'Put this shop on the trending list for 24 hours',
               quotaText: _boostError != null
                   ? 'Unavailable'
                   : _boost?.active == true
                       ? 'On'
-                      : 'Admin only',
+                      : _quotaLabel('BOOSTING', defaultText: 'Boosting'),
               icon: PhosphorIconsFill.trendUp,
               gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
               badgeText: 'Trending',
-              actionLabel: 'View',
+              actionLabel: _boost?.active == true ? 'View' : 'Boost',
               isDark: isDark,
               onTap: () => _showBoostDetailDialog(
                 title: 'Shop Visibility Boost',
                 description: _boostError != null
                     ? _boostError!
                     : _boost?.active == true && _boost?.endsAt != null
-                        ? 'This shop is above shops that are not boosted until ${formatBoostUntil(_boost!.endsAt!)}. Only an admin can turn a boost on.'
-                        : 'Only an admin can turn this on. It puts this shop above shops that are not boosted, for 24 hours, on the customer trending list.',
-                benefit: 'A shop cannot start its own boost, and a boost does not use a plan credit.',
+                        ? 'This shop is above shops that are not boosted until ${formatBoostUntil(_boost!.endsAt!)}.'
+                        : 'Uses one Boosting credit. For 24 hours this shop sits above shops that are not boosted, on the customer trending list.',
+                benefit: _boost?.active == true
+                    ? 'This boost is already running. Another one can start after it ends.'
+                    : 'An admin can still boost this shop without using a credit. A boost that is already on has to finish before another one starts.',
                 featureKey: 'BOOSTING',
                 icon: PhosphorIconsFill.trendUp,
                 gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
                 statusLabel: _boostError != null
                     ? 'Could not load'
                     : _boost?.active == true
-                        ? 'Boosted by admin'
-                        : 'Admin only',
-                offerSubscribe: false,
+                        ? 'On'
+                        : null,
+                onDirectAction: _boostError != null || _boost?.active == true || _startingBoost
+                    ? null
+                    : _startBoost,
+                directActionLabel: 'Boost for 24 hours',
+                offerSubscribe: _boost?.active != true &&
+                    (_currentSubscription == null ||
+                        !_currentSubscription!.isActive),
               ),
             ),
             const SizedBox(height: 12),
@@ -623,8 +663,8 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           const SizedBox(height: 10),
           Text(
             isActive
-                ? 'Flash drops and flash sales are available on this plan. A visibility boost is turned on by an admin.'
-                : 'Subscribe to a merchant plan to create flash drops and flash sales. A visibility boost is turned on by an admin.',
+                ? 'Flash drops, flash sales, and a visibility boost are available on this plan.'
+                : 'Subscribe to a merchant plan to create flash drops and flash sales, and to boost this shop.',
             style: GoogleFonts.poppins(
               fontSize: 12,
               color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),

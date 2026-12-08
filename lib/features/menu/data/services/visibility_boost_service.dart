@@ -22,6 +22,19 @@ class VisibilityBoostService {
     }
   }
 
+  Future<VisibilityBoost> start() async {
+    try {
+      final response = await _dio.post(_path);
+      return _read(response.data);
+    } on DioException catch (e) {
+      throw ApiHelper.handleError(e, context: 'VisibilityBoostService.start');
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiHelper.handleError(e, context: 'VisibilityBoostService.start');
+    }
+  }
+
   VisibilityBoost _read(dynamic body) {
     if (body is Map && body['success'] == true && body['data'] is Map) {
       return VisibilityBoost.fromJson(
