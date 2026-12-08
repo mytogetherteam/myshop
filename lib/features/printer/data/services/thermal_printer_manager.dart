@@ -172,6 +172,61 @@ class ThermalPrinterManager {
     );
   }
 
+  /// Prints a plain ASCII ESC/POS End-of-Day / Z-Report summary slip to all enabled printers.
+  Future<PrintDispatchReport> printZReportLines(List<String> lines) async {
+    if (!_storage.isFeatureEnabled) {
+      return const PrintDispatchReport(
+        totalPrinters: 0,
+        successfulPrinters: [],
+        failedPrinters: {},
+        bluetoothWarning: null,
+      );
+    }
+    final allPrinters = await _storage.getPrinters();
+    final enabledPrinters = allPrinters.where((p) => p.isEnabled).toList();
+    if (enabledPrinters.isEmpty) {
+      return const PrintDispatchReport(
+        totalPrinters: 0,
+        successfulPrinters: [],
+        failedPrinters: {},
+        bluetoothWarning: null,
+      );
+    }
+
+    final buffer = BytesBuilder();
+    buffer.add([0x1B, 0x40]); // ESC @ Initialize
+    for (final line in lines) {
+      final ascii = line.codeUnits.map((c) => (c >= 32 && c <= 126) ? c : 32).toList();
+      buffer.add(ascii);
+      buffer.add([0x0A]); // LF
+    }
+    buffer.add([0x0A, 0x0A, 0x0A]); // Feed
+    buffer.add([0x1D, 0x56, 0x42, 0x00]); // Partial cut
+    final bytes = buffer.toBytes();
+
+    final successes = <String>[];
+    final failures = <String, String>{};
+    for (final config in enabledPrinters) {
+      try {
+        if (config.connectionType == PrinterConnectionType.network) {
+          await _sendToNetworkPrinter(config, bytes);
+        } else {
+          await _sendToBluetoothPrinter(config, bytes);
+        }
+        successes.add(config.name);
+      } catch (e) {
+        failures[config.name] = e.toString().replaceAll('Exception: ', '');
+      }
+    }
+
+    return PrintDispatchReport(
+      totalPrinters: enabledPrinters.length,
+      successfulPrinters: successes,
+      failedPrinters: failures,
+      bluetoothWarning: null,
+    );
+  }
+
   /// Sends a test print ticket to a specific printer to verify connection, paper width, and language output.
   Future<void> testPrint(PrinterConfigModel config) async {
     final dummyOrder = _createSampleOrder();

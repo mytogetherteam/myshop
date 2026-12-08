@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:my_shop/core/localization/app_localizations.dart';
@@ -7,6 +8,8 @@ class BestSellerTile extends StatefulWidget {
   final int rank;
   final String name;
   final int soldCount;
+  final double? revenue;
+  final String currency;
   final double progress; // 0.0 to 1.0
   final bool isTopThree;
 
@@ -15,6 +18,8 @@ class BestSellerTile extends StatefulWidget {
     required this.rank,
     required this.name,
     required this.soldCount,
+    this.revenue,
+    this.currency = '฿',
     required this.progress,
     this.isTopThree = false,
   });
@@ -92,12 +97,27 @@ class _BestSellerTileState extends State<BestSellerTile>
                   ),
                 ),
               ),
-              Text(
-                "${widget.soldCount} ${AppLocalizations.of(context)?.translate('sold') ?? 'Sold'}",
-                style: GoogleFonts.poppins(
-                  color: const Color(0xFF94A3B8),
-                  fontSize: 12,
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (widget.revenue != null && widget.revenue! > 0)
+                    Text(
+                      '${widget.currency}${NumberFormat('#,##0').format(widget.revenue)}',
+                      style: GoogleFonts.poppins(
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  Text(
+                    "${widget.soldCount} ${AppLocalizations.of(context)?.translate('sold') ?? 'Sold'}",
+                    style: GoogleFonts.poppins(
+                      color: const Color(0xFF94A3B8),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

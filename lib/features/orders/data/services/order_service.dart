@@ -37,8 +37,77 @@ List<String> _statusesForTab(String tab) {
   return kOrderTabStatuses[key] ?? const [];
 }
 
+class OrderFlowTimes {
+  final int pendingWarnMinutes;
+  final int pendingCancelMinutes;
+  final int paymentWarnMinutes;
+  final int paymentCancelMinutes;
+  final int approvalWarnMinutes;
+
+  const OrderFlowTimes({
+    this.pendingWarnMinutes = 5,
+    this.pendingCancelMinutes = 10,
+    this.paymentWarnMinutes = 10,
+    this.paymentCancelMinutes = 20,
+    this.approvalWarnMinutes = 5,
+  });
+
+  factory OrderFlowTimes.fromJson(Map<String, dynamic> json) {
+    int parsePositive(dynamic v, int fallback) {
+      final n = (v is num) ? v.toInt() : int.tryParse(v?.toString() ?? '');
+      return (n != null && n > 0) ? n : fallback;
+    }
+
+    final pendingCancel = parsePositive(json['pendingCancelMinutes'], 10);
+    final pendingWarn = parsePositive(json['pendingWarnMinutes'], 5)
+        .clamp(1, pendingCancel > 1 ? pendingCancel - 1 : 1);
+    return OrderFlowTimes(
+      pendingWarnMinutes: pendingWarn,
+      pendingCancelMinutes: pendingCancel,
+      paymentWarnMinutes: parsePositive(json['paymentWarnMinutes'], 10),
+      paymentCancelMinutes: parsePositive(json['paymentCancelMinutes'], 20),
+      approvalWarnMinutes: parsePositive(json['approvalWarnMinutes'], 5),
+    );
+  }
+}
+
 class OrderService {
   static const String _ordersPath = '/api/shop/orders';
+  static OrderFlowTimes? _cachedFlowTimes;
+  static DateTime? _flowTimesFetchedAt;
+
+  static OrderFlowTimes get cachedFlowTimes =>
+      _cachedFlowTimes ?? const OrderFlowTimes();
+
+  Future<OrderFlowTimes> getOrderFlowTimes({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedFlowTimes != null &&
+        _flowTimesFetchedAt != null &&
+        DateTime.now().difference(_flowTimesFetchedAt!) <
+            const Duration(seconds: 60)) {
+      return _cachedFlowTimes!;
+    }
+    try {
+      final response = await ApiClient().dio.get('$_ordersPath/flow-times');
+      if (response.statusCode != null &&
+          response.statusCode! >= 200 &&
+          response.statusCode! < 300 &&
+          response.data is Map) {
+        final body = Map<String, dynamic>.from(response.data as Map);
+        if (body['success'] == true && body['data'] is Map) {
+          final parsed = OrderFlowTimes.fromJson(
+            Map<String, dynamic>.from(body['data'] as Map),
+          );
+          _cachedFlowTimes = parsed;
+          _flowTimesFetchedAt = DateTime.now();
+          return parsed;
+        }
+      }
+    } catch (_) {
+      // Quietly fall back to cached / default 10m cancel & 5m warn values.
+    }
+    return cachedFlowTimes;
+  }
 
   Future<OrderListResult?> getOrders({
     String? tab,

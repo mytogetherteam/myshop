@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
-import 'package:audioplayers/audioplayers.dart';
-import 'package:vibration/vibration.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'package:my_shop/core/network/websocket_service.dart';
@@ -60,7 +58,6 @@ class _FocusModeOrderListScreenState extends State<FocusModeOrderListScreen>
   late TabController _tabController;
 
   late bool _soundEnabled;
-  AudioPlayer? _audioPlayer;
   StreamSubscription? _socketSubscription;
   final StreamController<OrderModel> _orderUpdatesController =
       StreamController<OrderModel>.broadcast();
@@ -167,26 +164,10 @@ class _FocusModeOrderListScreenState extends State<FocusModeOrderListScreen>
           final order = OrderModel.fromJson(orderMap ?? event['order']);
           _orderUpdatesController.add(order);
 
-          final status = order.status.toUpperCase();
-          if (status == 'PENDING' || status == 'NEW') {
-            _playNewOrderSound();
-          }
-
           _fetchTabCounts();
         } catch (_) {}
       }
     });
-  }
-
-  Future<void> _playNewOrderSound() async {
-    if (!_soundEnabled) return;
-    try {
-      _audioPlayer?.stop();
-      _audioPlayer?.dispose();
-      _audioPlayer = AudioPlayer();
-      await _audioPlayer?.play(AssetSource('alert/alert.mp3'));
-      Vibration.vibrate(duration: 600);
-    } catch (_) {}
   }
 
   Future<void> _fetchTabCounts() async {
@@ -236,7 +217,6 @@ class _FocusModeOrderListScreenState extends State<FocusModeOrderListScreen>
     _socketSubscription?.cancel();
     _orderUpdatesController.close();
     _refreshController.close();
-    _audioPlayer?.dispose();
     _tabController.dispose();
     super.dispose();
   }

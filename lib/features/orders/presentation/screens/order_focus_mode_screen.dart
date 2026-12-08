@@ -6,8 +6,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:audioplayers/audioplayers.dart';
-import 'package:vibration/vibration.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 
@@ -88,8 +86,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
 
   bool _isRefreshing = false;
 
-  // Audio, Vibration & Keep-Awake
-  AudioPlayer? _audioPlayer;
+  // Audio & Keep-Awake
   bool _isSoundEnabled = true;
   StreamSubscription? _socketSubscription;
   Timer? _tickerTimer;
@@ -98,6 +95,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
   // New incoming order banner alert
   OrderModel? _latestAlertOrder;
   Timer? _alertDismissTimer;
+  final Set<String> _alertedOrderIds = <String>{};
 
   // Dashboard Stages Configuration (5 active order states)
   static const List<_DashboardStage> _stages = [
@@ -235,9 +233,11 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
     } catch (_) {}
 
     final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool('focus_mode_sound_enabled') ?? true;
+    await OrderAlertSoundManager.instance.setMuted(!enabled);
     if (mounted) {
       setState(() {
-        _isSoundEnabled = prefs.getBool('focus_mode_sound_enabled') ?? true;
+        _isSoundEnabled = enabled;
       });
     }
   }
@@ -290,18 +290,30 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
   }
 
   Future<void> _playNewOrderAlert(OrderModel order) async {
+    final orderId = order.id.toString();
+    if (_alertedOrderIds.contains(orderId)) return;
+    _alertedOrderIds.add(orderId);
+    if (_alertedOrderIds.length > 100) {
+      _alertedOrderIds.remove(_alertedOrderIds.first);
+    }
+
     setState(() {
       _latestAlertOrder = order;
     });
 
     _alertDismissTimer?.cancel();
     _alertDismissTimer = Timer(const Duration(seconds: 10), () {
+      if (!widget.isEmbedded) {
+        OrderAlertSoundManager.instance.stopAlert();
+      }
       if (mounted) {
         setState(() => _latestAlertOrder = null);
       }
     });
 
-    if (!_isSoundEnabled) return;
+    // When embedded inside MainNavigationScreen, MainNavigationScreen already
+    // triggers NewOrderDialog & OrderAlertSoundManager cleanly without overlap.
+    if (widget.isEmbedded || !_isSoundEnabled) return;
 
     OrderAlertSoundManager.instance.playNewOrderAlert();
   }
@@ -309,8 +321,7 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
   Future<void> _toggleSound() async {
     final nextState = !_isSoundEnabled;
     setState(() => _isSoundEnabled = nextState);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('focus_mode_sound_enabled', nextState);
+    await OrderAlertSoundManager.instance.setMuted(!nextState);
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -508,7 +519,9 @@ class OrderFocusModeScreenState extends State<OrderFocusModeScreen> with SingleT
     _socketSubscription?.cancel();
     _tickerTimer?.cancel();
     _alertDismissTimer?.cancel();
-    _audioPlayer?.dispose();
+    if (!widget.isEmbedded) {
+      OrderAlertSoundManager.instance.stopAlert();
+    }
     super.dispose();
   }
 

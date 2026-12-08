@@ -101,7 +101,13 @@ class OrderModel {
   }
 
   bool get isCodPayment => (paymentChannel ?? '').toUpperCase() == 'COD';
-  bool get isOmisePayment => !isCodPayment && (paymentChannel ?? '').toUpperCase() == 'OMISE';
+  bool get isCompanySlipPayment =>
+      !isCodPayment && (paymentChannel ?? '').toUpperCase() == 'COMPANY_SLIP';
+  /// True for platform auto-verified payment channels (COMPANY_SLIP via EasySlip or OMISE).
+  bool get isOmisePayment =>
+      !isCodPayment &&
+      ((paymentChannel ?? '').toUpperCase() == 'OMISE' ||
+          (paymentChannel ?? '').toUpperCase() == 'COMPANY_SLIP');
   bool get isPaymentVerified => isVerified;
   bool get hasPendingQueuedSchedule =>
       (scheduledDispatchMode ?? '').toUpperCase() == 'QUEUED_AUTO_DISPATCH' &&
@@ -789,9 +795,28 @@ class OrderModel {
           (json['riderLocation'] is Map
               ? (json['riderLocation']['lng'] as num?)?.toDouble()
               : null),
-      riderAvatar: (json['lalamoveStatus'] != null && json['lalamoveStatus'].toString().trim().isNotEmpty)
-          ? _resolveUrl(json['lalamoveDriverAvatar'] ?? json['deliveryRiderAvatar'] ?? json['riderAvatar'])
-          : _resolveUrl(driver?['profileUrl'] ?? driver?['avatar'] ?? json['deliveryRiderAvatar'] ?? json['driverAvatar'] ?? json['riderAvatar']),
+      riderAvatar: (json['lalamoveStatus'] != null &&
+              json['lalamoveStatus'].toString().trim().isNotEmpty)
+          ? _resolveUrl(
+              json['lalamoveDriverAvatar'] ??
+                  json['driverAvatar'] ??
+                  json['deliveryRiderAvatar'] ??
+                  json['riderAvatar'] ??
+                  json['riderProfileUrl'] ??
+                  json['driverPhoto'] ??
+                  driver?['photo'] ??
+                  driver?['profileUrl'] ??
+                  driver?['avatar'],
+            )
+          : _resolveUrl(
+              driver?['profileUrl'] ??
+                  driver?['photo'] ??
+                  driver?['avatar'] ??
+                  json['deliveryRiderAvatar'] ??
+                  json['driverAvatar'] ??
+                  json['riderAvatar'] ??
+                  json['riderProfileUrl'],
+            ),
       paymentMethodName: paymentMethodMap?['name']?.toString(),
       paymentMethodIconUrl: _resolveUrl(paymentMethodMap?['iconUrl']),
       reviseItems: reviseItemsList,

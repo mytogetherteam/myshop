@@ -73,6 +73,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   StreamSubscription? _shopAutoPausedSubscription;
   AudioPlayer? _alertAudioPlayer;
   Timer? _vibrationTimer;
+  Timer? _fgHeartbeatTimer;
   late final AppLifecycleListener _lifecycleListener;
 
   final GlobalKey<OrderFocusModeScreenState> _ordersKey =
@@ -82,6 +83,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   final GlobalKey<ProfilePageState> _profileKey = GlobalKey<ProfilePageState>();
   final List<bool> _visited = [false, false, false, false];
   bool _isIncomingOrderDialogOpen = false;
+  String? _activeIncomingOrderId;
 
 
   @override
@@ -156,6 +158,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     _lifecycleListener = AppLifecycleListener(
       onResume: _onAppResumed,
     );
+    OrderAlertSoundManager.setAppInForeground(true);
+    _fgHeartbeatTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        OrderAlertSoundManager.setAppInForeground(true);
+      }
+    });
 
     _shopAutoPausedSubscription = NotificationService.shopAutoPausedStream.stream.listen((_) {
       _showAutoPausedDialog();
@@ -452,6 +460,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     _shopAutoPausedSubscription?.cancel();
     _alertAudioPlayer?.dispose();
     _vibrationTimer?.cancel();
+    _fgHeartbeatTimer?.cancel();
+    OrderAlertSoundManager.setAppInForeground(false);
     _lifecycleListener.dispose();
     super.dispose();
   }
@@ -466,11 +476,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       return true; // Don't actually pop anything
     });
 
-    if (!isAlreadyOnThisOrder) {
+    if (!isAlreadyOnThisOrder &&
+        OrderAlertSoundManager.activeViewingOrderId != orderId) {
       if (NotificationService.justClickedNotification) {
         return; // User just clicked notification, skip duplicate sound
       }
 
+      await NotificationService().cancelNotification(99999);
       await OrderAlertSoundManager.instance.playNewOrderAlert();
     }
   }
@@ -545,10 +557,19 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           } else if (status == 'PENDING' ||
               status == 'NEW' ||
               event['type'] == 'NEW_ORDER') {
+            final orderIdStr = orderData.id.toString();
+            if (_isIncomingOrderDialogOpen && _activeIncomingOrderId == orderIdStr) {
+              AppLogger.realtime(
+                'MainNavigation: NewOrderDialog already open for order $orderIdStr; ensuring alert sound without stacking dialog',
+              );
+              _playAlertSoundIfNotViewing(orderIdStr);
+              return;
+            }
             AppLogger.realtime('MainNavigation: triggering NewOrderDialog (Fullscreen)');
             HapticFeedback.heavyImpact();
-            _playAlertSoundIfNotViewing(orderData.id.toString());
+            _playAlertSoundIfNotViewing(orderIdStr);
             _isIncomingOrderDialogOpen = true;
+            _activeIncomingOrderId = orderIdStr;
             await showGeneralDialog(
               context: context,
               barrierDismissible: false,
@@ -572,6 +593,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               },
             );
             _isIncomingOrderDialogOpen = false;
+            _activeIncomingOrderId = null;
             _stopAlertSound();
           } else if (status == 'CANCELED') {
             AppLogger.realtime('MainNavigation: triggering OrderCancelledDialog (Fullscreen)');
@@ -620,6 +642,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 },
               ),
             );
+            _stopAlertSound();
+          } else if (status != 'PENDING' && status != 'NEW') {
             _stopAlertSound();
           }
         }

@@ -1,14 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-import 'package:dio/dio.dart';
 
 import '../../data/models/order_model.dart';
+import '../../data/services/lalamove_webview_cache.dart';
 import '../../data/services/order_service.dart';
 import '../../../../core/utils/app_colors.dart';
 import '../../../../core/utils/file_url_util.dart';
@@ -21,6 +20,7 @@ import '../../../../core/network/api_client.dart';
 import '../../../../core/config/env_config.dart';
 import '../../../profile/data/services/profile_service.dart';
 import '../../../profile/presentation/screens/delivery_rules_policy_page.dart';
+import 'order_detail_screen.dart';
 
 enum LalamoveLifecycleState {
   searching, // ASSIGNING_DRIVER - Finding rider
@@ -60,7 +60,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   bool _isWebViewLoading = true;
   bool _usingLalamoveShareLink = false;
   String? _loadedShareLinkUrl;
-  String? _simulatedStatus;
+  String? _failedShareLinkUrl;
 
   String? get _resolvedLalamoveShareLink {
     final raw =
@@ -69,11 +69,26 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     final lower = raw.toLowerCase();
     if (raw.isNotEmpty &&
         (lower.startsWith('https://') || lower.startsWith('http://')) &&
-        lower.contains('lalamove')) {
+        (lower.contains('lalamove') ||
+            lower.contains('lala.mv') ||
+            lower.contains('llm.to'))) {
       return raw;
     }
     return null;
   }
+
+  /// Option A: Show branded Pink Radar Leaflet map while Searching / Rejected,
+  /// and switch to Lalamove Official Share Link WebView once a driver is assigned
+  /// (On The Way to store / Arrived / Picked Up) and a valid Lalamove share link exists.
+  bool get _shouldUseLalamoveShareLink {
+    final shareLink = _resolvedLalamoveShareLink;
+    return shareLink != null &&
+        shareLink != _failedShareLinkUrl &&
+        (_lifecycleState == LalamoveLifecycleState.accepted ||
+            _lifecycleState == LalamoveLifecycleState.arrived ||
+            _lifecycleState == LalamoveLifecycleState.pickedUp);
+  }
+
   bool get _isSandbox =>
       widget.isSandbox ??
       (((_currentOrder.deliveryTrackingUrl ?? widget.order.deliveryTrackingUrl)?.toLowerCase().contains('sandbox') ?? false) ||
@@ -92,10 +107,13 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   bool _isRefreshing = false;
   bool _isPollingHttp = false;
   int _stateRevision = 0;
+  bool _userCancelledSearch = false;
+  String? _cancelledLalamoveOrderId;
   DateTime? _lastReassignToastAt;
   bool _isAddingTip = false;
   int _addedTipTotal = 0;
   static const int _boostRevealSeconds = 120;
+  final bool _showBoostDriverMatchingCard = false;
 
   // Dynamic Lalamove Waiting Policy & Shop Penalty State (from Admin Panel)
   int _riderWaitWarnMinutes = 7;
@@ -193,6 +211,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   }
 
   Future<void> _ensureDispatchedAndPoll() async {
+    if (_userCancelledSearch) return;
     final hasLalamoveId = _currentOrder.lalamoveOrderId != null &&
         _currentOrder.lalamoveOrderId!.trim().isNotEmpty;
     final hasLalamoveStatus = _currentOrder.lalamoveStatus != null &&
@@ -207,10 +226,18 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
           _currentOrder.id.toString(),
           provider: 'LALAMOVE',
         );
+        // If user clicked Stop Search while this initial dispatch was in flight,
+        // immediately cancel that dispatch too and never revert UI back to searching.
+        if (_userCancelledSearch) {
+          try {
+            await OrderService().cancelDelivery(_currentOrder.id.toString());
+          } catch (_) {}
+          return;
+        }
       } catch (_) {}
     }
 
-    if (mounted) {
+    if (mounted && !_userCancelledSearch) {
       await _pollOrderDetails(silent: true);
     }
   }
@@ -245,8 +272,20 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         setState(() {
           final incomingUpperLlm = updated.lalamoveStatus?.toUpperCase();
           final incomingUpperStatus = updated.status.toUpperCase();
-          // Guard against stale HTTP response regressing terminal delivered or pickedUp state
+          // Guard against stale HTTP response regressing terminal delivered, pickedUp,
+          // or user-cancelled search state back into searching radar UI.
+          final incomingOrderLlmId = updated.lalamoveOrderId?.trim();
+          final isStaleCancelledSearchPoll = _userCancelledSearch &&
+              _lifecycleState == LalamoveLifecycleState.rejected &&
+              (incomingUpperLlm == null ||
+                  incomingUpperLlm.isEmpty ||
+                  incomingUpperLlm == 'ASSIGNING_DRIVER') &&
+              (incomingOrderLlmId == null ||
+                  incomingOrderLlmId.isEmpty ||
+                  _cancelledLalamoveOrderId == null ||
+                  incomingOrderLlmId == _cancelledLalamoveOrderId);
           final isStaleHttpRegression =
+              isStaleCancelledSearchPoll ||
               (_lifecycleState == LalamoveLifecycleState.delivered &&
                   incomingUpperStatus != 'DELIVERED' &&
                   incomingUpperLlm != 'COMPLETED') ||
@@ -264,23 +303,11 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
 
           _currentOrder = updated;
           final upperLlm = incomingUpperLlm;
-          final hasRealLalamoveOrder = updated.lalamoveOrderId != null &&
-              updated.lalamoveOrderId!.trim().isNotEmpty &&
-              !updated.lalamoveOrderId!.startsWith('LLM_');
-          // When a real Lalamove order (Sandbox bot or Production rider) transitions beyond
-          // ASSIGNING_DRIVER, always honor the real Lalamove status over any local simulator toggle.
-          if (hasRealLalamoveOrder &&
-              upperLlm != null &&
-              upperLlm.isNotEmpty &&
-              upperLlm != 'ASSIGNING_DRIVER') {
-            _simulatedStatus = null;
-          }
-          final isSearching = (upperLlm == 'ASSIGNING_DRIVER' ||
+          final isSearching = upperLlm == 'ASSIGNING_DRIVER' ||
               upperLlm == 'REJECTED' ||
               upperLlm == 'CANCELLED' ||
               upperLlm == 'CANCELED' ||
-              upperLlm == 'EXPIRED') &&
-              _simulatedStatus == null;
+              upperLlm == 'EXPIRED';
           if (isSearching) {
             _driverName = null;
             _driverPhone = null;
@@ -292,18 +319,12 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                 updated.riderName!.trim().isNotEmpty &&
                 updated.riderName != 'Assigning Rider...') {
               _driverName = updated.riderName!.trim();
-            } else if (_simulatedStatus != null) {
-              _driverName ??= 'TestDriver 45679';
             }
             if (updated.riderPhone != null && updated.riderPhone!.trim().isNotEmpty) {
               _driverPhone = updated.riderPhone!.trim();
-            } else if (_simulatedStatus != null) {
-              _driverPhone ??= '+6666100345679';
             }
             if (updated.vehicleNo != null && updated.vehicleNo!.trim().isNotEmpty) {
               _driverPlate = updated.vehicleNo!.trim();
-            } else if (_simulatedStatus != null) {
-              _driverPlate ??= '1กข 8899';
             }
             if (updated.driverLat != null && updated.driverLon != null) {
               _driverLat = updated.driverLat;
@@ -402,18 +423,15 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   }
 
   String? _resolveDriverAvatar() {
-    final isLalamove = _currentOrder.isLalamoveDelivery ||
-        (_currentOrder.lalamoveStatus != null && _currentOrder.lalamoveStatus!.trim().isNotEmpty);
-
-    // Lalamove does not distribute driver face photos (PDPA privacy laws in Thailand)
-    // Always returns null for Lalamove so the branded pink moped courier icon badge is used
-    if (isLalamove) {
-      return null;
-    }
-
-    // 1. Direct rider avatar from the order (real photo for shop delivery driver)
+    // 1. Direct rider avatar from the order (real Lalamove photo when provided, or shop driver photo)
     if (_currentOrder.riderAvatar != null && _currentOrder.riderAvatar!.trim().isNotEmpty) {
       return _currentOrder.riderAvatar!.trim();
+    }
+
+    final isLalamove = _currentOrder.isLalamoveDelivery ||
+        (_currentOrder.lalamoveStatus != null && _currentOrder.lalamoveStatus!.trim().isNotEmpty);
+    if (isLalamove) {
+      return null;
     }
 
     // 2. Assigned driver from shop delivery drivers
@@ -476,38 +494,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     }
   }
 
-  bool _applySimulatedLifecycle() {
-    if (_simulatedStatus == null) return false;
-    if (_simulatedStatus == 'ACCEPTED') {
-      _lifecycleState = LalamoveLifecycleState.accepted;
-      _driverName ??= 'TestDriver 45679';
-      _driverPhone ??= '+6666100345679';
-      _driverPlate ??= '1กข 8899';
-      return true;
-    } else if (_simulatedStatus == 'ARRIVED' || _simulatedStatus == 'WAIT_WARNING') {
-      _lifecycleState = LalamoveLifecycleState.arrived;
-      _driverName ??= 'TestDriver 45679';
-      _driverPhone ??= '+6666100345679';
-      _driverPlate ??= '1กข 8899';
-      return true;
-    } else if (_simulatedStatus == 'PICKED_UP' || _simulatedStatus == 'NEARBY') {
-      _lifecycleState = LalamoveLifecycleState.pickedUp;
-      _driverName ??= 'TestDriver 45679';
-      _driverPhone ??= '+6666100345679';
-      _driverPlate ??= '1กข 8899';
-      return true;
-    } else if (_simulatedStatus == 'COMPLETED') {
-      _lifecycleState = LalamoveLifecycleState.delivered;
-      return true;
-    } else if (_simulatedStatus == 'REJECTED' || _simulatedStatus == 'WAIT_FINE_CANCEL') {
-      _lifecycleState = LalamoveLifecycleState.rejected;
-      return true;
-    }
-    return false;
-  }
-
   void _resolveInitialState() {
-    if (_applySimulatedLifecycle()) return;
     final status = _currentOrder.status.toUpperCase();
     final llmStatus = _currentOrder.lalamoveStatus?.toUpperCase();
     final effectiveDriver = _driverName ?? _currentOrder.riderName;
@@ -541,7 +528,6 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   }
 
   void _updateLifecycleFromOrder(OrderModel order) {
-    if (_applySimulatedLifecycle()) return;
     final llmStatus = order.lalamoveStatus?.toUpperCase();
     final effectiveDriver = _driverName ?? order.riderName;
     final isDriverAssigned = effectiveDriver != null &&
@@ -580,8 +566,9 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     } else if (llmStatus == null &&
         (_lifecycleState == LalamoveLifecycleState.accepted ||
             _lifecycleState == LalamoveLifecycleState.arrived ||
-            _lifecycleState == LalamoveLifecycleState.pickedUp)) {
-      // Retain active delivery status; do not revert to searching
+            _lifecycleState == LalamoveLifecycleState.pickedUp ||
+            _lifecycleState == LalamoveLifecycleState.rejected)) {
+      // Retain active delivery or user-cancelled state; do not revert to searching
     } else {
       _lifecycleState = LalamoveLifecycleState.searching;
     }
@@ -624,92 +611,162 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     }
   }
 
-  static const String _lalamoveShareCleanCssJs = '''
-    (function() {
-      try {
-        var style = document.createElement('style');
-        style.innerHTML = [
-          '[class*="download-banner"], [class*="DownloadBanner"], [class*="app-banner"], [class*="AppBanner"] { display: none !important; }',
-          'header, [class*="Header"], [class*="floating-btn"], [class*="FloatingButton"] { display: none !important; }'
-        ].join(' ');
-        document.head.appendChild(style);
-      } catch (e) {}
-    })();
-  ''';
-
-  void _maybeSwitchToLalamoveShareLink() {
+  void _prewarmShareLinkIfReady() {
     final shareLink = _resolvedLalamoveShareLink;
-    if (shareLink == null || shareLink == _loadedShareLinkUrl) return;
-    final uri = Uri.tryParse(shareLink);
-    if (uri == null || !uri.hasScheme) return;
-    _usingLalamoveShareLink = true;
-    _loadedShareLinkUrl = shareLink;
-    if (_webViewController != null) {
-      if (mounted) setState(() => _isWebViewLoading = true);
-      _webViewController!.loadRequest(uri);
+    if (shareLink != null && shareLink != _failedShareLinkUrl) {
+      LalamoveWebViewCache.instance.prewarm(
+        orderId: _currentOrder.id.toString(),
+        trackingUrl: shareLink,
+      );
     }
   }
 
-  Future<void> _initRealMapWebView() async {
-    final shareLink = _resolvedLalamoveShareLink;
-    if (shareLink != null) {
-      final uri = Uri.tryParse(shareLink);
-      if (uri != null && uri.hasScheme) {
-        _usingLalamoveShareLink = true;
-        _loadedShareLinkUrl = shareLink;
-        final controller = WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.unrestricted)
-          ..setBackgroundColor(const Color(0xFFF8FAFC))
-          ..setNavigationDelegate(
-            NavigationDelegate(
-              onPageFinished: (_) {
-                if (mounted) setState(() => _isWebViewLoading = false);
-                _webViewController?.runJavaScript(_lalamoveShareCleanCssJs).catchError((_) {});
-              },
-              onWebResourceError: (_) {
-                if (mounted) setState(() => _isWebViewLoading = false);
-              },
-            ),
-          );
-        controller.loadRequest(uri);
-        if (mounted) {
-          setState(() => _webViewController = controller);
-        }
-        return;
-      }
-    }
-
-    try {
-      final byteData = await rootBundle.load('assets/images/delivery_bike_top.png');
-      final bytes = byteData.buffer.asUint8List();
-      _deliveryBikeDataUri = 'data:image/png;base64,${base64Encode(bytes)}';
-    } catch (e) {
-      debugPrint('[LeafletWebView] Failed to load delivery_bike_top.png: $e');
-    }
-    if (!mounted) return;
-
-    final controller = WebViewController()
+  WebViewController _buildConfiguredLeafletController() {
+    return WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xFFF8FAFC))
+      ..setBackgroundColor(const Color(0xFFE5E3DF))
       ..setOnConsoleMessage((message) {
-        debugPrint('[LeafletWebView] ${message.level.name}: ${message.message}');
+        debugPrint('[TrackingWebView] ${message.level.name}: ${message.message}');
       })
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageFinished: (_) {
-            if (mounted) setState(() => _isWebViewLoading = false);
-            if (_usingLalamoveShareLink) {
-              _webViewController?.runJavaScript(_lalamoveShareCleanCssJs).catchError((_) {});
-              return;
+          onPageStarted: (_) {},
+          onProgress: (progress) {
+            if (progress >= 80 && _isWebViewLoading && mounted) {
+              setState(() => _isWebViewLoading = false);
             }
+          },
+          onPageFinished: (_) {
+            if (mounted && _isWebViewLoading) {
+              setState(() => _isWebViewLoading = false);
+            }
+            if (_usingLalamoveShareLink) return;
             _syncMapStateToWebView();
             _syncShopInfoToWebView();
             _syncRiderAvatarToWebView();
             _syncCustomerInfoToWebView();
           },
+          onWebResourceError: (error) {
+            if (error.isForMainFrame != true) return;
+            if (mounted) {
+              setState(() => _isWebViewLoading = false);
+            }
+          },
+          onNavigationRequest: (request) {
+            final targetUri = Uri.tryParse(request.url);
+            if (targetUri == null) return NavigationDecision.prevent;
+            if (targetUri.scheme == 'http' ||
+                targetUri.scheme == 'https' ||
+                targetUri.scheme == 'about' ||
+                targetUri.scheme == 'data') {
+              return NavigationDecision.navigate;
+            }
+            if (targetUri.scheme == 'tel') {
+              launchUrl(targetUri, mode: LaunchMode.externalApplication)
+                  .catchError((_) => false);
+            }
+            return NavigationDecision.prevent;
+          },
         ),
       );
+  }
 
+  LalamoveWebViewLease _acquireShareLinkLease(String shareLink) {
+    final orderKey = _currentOrder.id.toString();
+    return LalamoveWebViewCache.instance.acquire(
+      orderId: orderKey,
+      trackingUrl: shareLink,
+      onPageStarted: () {
+        if (mounted && _usingLalamoveShareLink) {
+          setState(() => _isWebViewLoading = true);
+        }
+      },
+      onProgress: (progress) {
+        if (progress >= 80 && _isWebViewLoading && mounted) {
+          setState(() => _isWebViewLoading = false);
+        }
+      },
+      onPageFinished: () {
+        if (mounted && _isWebViewLoading) {
+          setState(() => _isWebViewLoading = false);
+        }
+      },
+      onMainFrameError: () {
+        if (!mounted || !_usingLalamoveShareLink) return;
+        _failedShareLinkUrl = _loadedShareLinkUrl;
+        _usingLalamoveShareLink = false;
+        _loadedShareLinkUrl = null;
+        final leaflet = _buildConfiguredLeafletController()
+          ..loadHtmlString(_buildLeafletHtml());
+        setState(() {
+          _webViewController = leaflet;
+          _isWebViewLoading = false;
+        });
+      },
+    );
+  }
+
+  void _syncShareLinkMode() {
+    _prewarmShareLinkIfReady();
+    if (_webViewController == null) return;
+    if (_shouldUseLalamoveShareLink) {
+      final shareLink = _resolvedLalamoveShareLink!;
+      if (_usingLalamoveShareLink && _loadedShareLinkUrl == shareLink) return;
+      final lease = _acquireShareLinkLease(shareLink);
+      _usingLalamoveShareLink = true;
+      _loadedShareLinkUrl = shareLink;
+      if (mounted) {
+        setState(() {
+          _webViewController = lease.controller;
+          _isWebViewLoading = !lease.isReady;
+        });
+      }
+    } else if (_usingLalamoveShareLink) {
+      // Transitioned back to Searching (e.g. driver cancelled / reassigned) or Rejected:
+      // evict cached share view if rejected/cancelled, otherwise keep or restore Leaflet radar.
+      if (_lifecycleState == LalamoveLifecycleState.delivered ||
+          _lifecycleState == LalamoveLifecycleState.rejected) {
+        LalamoveWebViewCache.instance.evict(_currentOrder.id.toString());
+      } else {
+        LalamoveWebViewCache.instance.detach(_currentOrder.id.toString());
+      }
+      _usingLalamoveShareLink = false;
+      _loadedShareLinkUrl = null;
+      final leaflet = _buildConfiguredLeafletController()
+        ..loadHtmlString(_buildLeafletHtml());
+      if (mounted) {
+        setState(() {
+          _webViewController = leaflet;
+          _isWebViewLoading = true;
+        });
+      }
+    }
+  }
+
+  Future<void> _initRealMapWebView() async {
+    LalamoveWebViewCache.instance.warmNetworkOnce();
+    _prewarmShareLinkIfReady();
+    _deliveryBikeDataUri =
+        await LalamoveWebViewCache.instance.getDeliveryBikeDataUri();
+    if (!mounted) return;
+
+    if (_shouldUseLalamoveShareLink) {
+      final shareLink = _resolvedLalamoveShareLink!;
+      final lease = _acquireShareLinkLease(shareLink);
+      _usingLalamoveShareLink = true;
+      _loadedShareLinkUrl = shareLink;
+      if (mounted) {
+        setState(() {
+          _webViewController = lease.controller;
+          _isWebViewLoading = !lease.isReady;
+        });
+      }
+      return;
+    }
+
+    _usingLalamoveShareLink = false;
+    _loadedShareLinkUrl = null;
+    final controller = _buildConfiguredLeafletController();
     final html = _buildLeafletHtml();
     controller.loadHtmlString(html);
     if (mounted) {
@@ -718,11 +775,11 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   }
 
   void _syncMapStateToWebView() {
-    _maybeSwitchToLalamoveShareLink();
+    _syncShareLinkMode();
     if (_webViewController == null || _usingLalamoveShareLink) return;
     double rLat;
     double rLng;
-    final hasRealGps = _simulatedStatus == null &&
+    final hasRealGps =
         _driverLat != null &&
         _driverLng != null &&
         _driverLat! >= 5.5 &&
@@ -771,7 +828,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     final safeDeliveryBikeUri = _escapeJs(_deliveryBikeDataUri);
     final safeCustName = _escapeJs(_currentOrder.customerName.isNotEmpty ? _currentOrder.customerName : 'Customer');
     final safeCustAvatar = _escapeJs(_currentOrder.customerAvatar ?? '');
-    final initHasRealGps = _simulatedStatus == null &&
+    final initHasRealGps =
         _driverLat != null &&
         _driverLng != null &&
         _driverLat! >= 5.5 &&
@@ -1845,7 +1902,21 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
             incomingLlmStatus == 'CANCELED' ||
             incomingLlmStatus == 'EXPIRED';
 
-        // ANTI-FLICKER: Drop stale out-of-order WS payloads that would regress delivered or pickedUp
+        // ANTI-FLICKER: Drop stale out-of-order WS payloads that would regress delivered,
+        // pickedUp, or an explicitly cancelled driver search back into searching radar UI.
+        final wsLlmId = (data['lalamoveOrderId'] ?? raw['lalamoveOrderId'])?.toString().trim();
+        if (_userCancelledSearch &&
+            _lifecycleState == LalamoveLifecycleState.rejected &&
+            !incomingCancelled &&
+            (incomingLlmStatus == null ||
+                incomingLlmStatus.isEmpty ||
+                incomingLlmStatus == 'ASSIGNING_DRIVER') &&
+            (wsLlmId == null ||
+                wsLlmId.isEmpty ||
+                _cancelledLalamoveOrderId == null ||
+                wsLlmId == _cancelledLalamoveOrderId)) {
+          return;
+        }
         if (_lifecycleState == LalamoveLifecycleState.delivered &&
             incomingStatus != 'DELIVERED' &&
             incomingLlmStatus != 'COMPLETED') {
@@ -1880,18 +1951,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
           }
 
           final lalamoveStatus = incomingLlmStatus;
-          final isDriverCancelled = data['isDriverCancelled'] == true || raw['isDriverCancelled'] == true;
           final status = incomingStatus;
-          final incomingLlmId = (data['lalamoveOrderId'] ?? _currentOrder.lalamoveOrderId)?.toString();
-          final isRealLlm = incomingLlmId != null &&
-              incomingLlmId.trim().isNotEmpty &&
-              !incomingLlmId.startsWith('LLM_');
-          if (isRealLlm &&
-              lalamoveStatus != null &&
-              lalamoveStatus.isNotEmpty &&
-              lalamoveStatus != 'ASSIGNING_DRIVER') {
-            _simulatedStatus = null;
-          }
 
           final isCancelledOrRejected = incomingCancelled;
           final isSearching = lalamoveStatus == 'ASSIGNING_DRIVER';
@@ -1928,16 +1988,20 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
             }
           }
 
-          final isLalamove = _currentOrder.isLalamoveDelivery ||
-              (lalamoveStatus != null && lalamoveStatus.trim().isNotEmpty);
-
-          if (isLalamove) {
-            _driverAvatar = _resolveDriverAvatar();
+          if (isClearingDriver) {
+            _driverAvatar = null;
           } else {
-            final dAvatar = data['driverAvatar'] ??
+            final dAvatar = data['lalamoveDriverAvatar'] ??
+                data['driverAvatar'] ??
                 data['riderAvatar'] ??
                 data['deliveryRiderAvatar'] ??
-                (data['driver'] is Map ? data['driver']['profileUrl'] : null);
+                data['riderProfileUrl'] ??
+                data['driverPhoto'] ??
+                (data['driver'] is Map
+                    ? (data['driver']['profileUrl'] ??
+                        data['driver']['photo'] ??
+                        data['driver']['avatar'])
+                    : null);
             if (dAvatar != null && dAvatar.toString().trim().isNotEmpty) {
               _driverAvatar = dAvatar.toString().trim();
             } else {
@@ -2063,8 +2127,14 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
 
   @override
   void dispose() {
-    if (LiveDeliveryTrackingScreen.activeOrderIdNotifier.value ==
-        _currentOrder.id.toString()) {
+    final orderKey = _currentOrder.id.toString();
+    if (_lifecycleState == LalamoveLifecycleState.delivered ||
+        _lifecycleState == LalamoveLifecycleState.rejected) {
+      LalamoveWebViewCache.instance.evict(orderKey);
+    } else {
+      LalamoveWebViewCache.instance.detach(orderKey);
+    }
+    if (LiveDeliveryTrackingScreen.activeOrderIdNotifier.value == orderKey) {
       LiveDeliveryTrackingScreen.activeOrderIdNotifier.value = null;
     }
     _searchTimer?.cancel();
@@ -2091,6 +2161,10 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   }
 
   void _recenterMap() {
+    if (_usingLalamoveShareLink) {
+      _webViewController?.reload();
+      return;
+    }
     _webViewController?.runJavaScript("if (window.recenterMap) { window.recenterMap(); }");
   }
 
@@ -2143,17 +2217,19 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
 
   Widget _buildFallbackDriverIcon(bool isDark) {
     return Container(
-      width: 48,
-      height: 48,
+      width: 46,
+      height: 46,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFFED3973).withValues(alpha: 0.18) : const Color(0xFFFDE8EF),
+        color: isDark
+            ? AppColors.primary.withValues(alpha: 0.18)
+            : AppColors.primary.withValues(alpha: 0.10),
         shape: BoxShape.circle,
       ),
       child: const Center(
         child: Icon(
           PhosphorIconsFill.moped,
-          color: Color(0xFFED3973),
-          size: 26,
+          color: AppColors.primary,
+          size: 24,
         ),
       ),
     );
@@ -2164,48 +2240,42 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     required String driverName,
     required String? driverPhone,
   }) {
-    final isLalamove = _currentOrder.isLalamoveDelivery ||
-        (_currentOrder.lalamoveStatus != null && _currentOrder.lalamoveStatus!.trim().isNotEmpty);
     final cleanName = driverName.replaceAll('🛵', '').trim();
     final fallbackDriverLabel = _safeTranslate('lalamove_driver', 'Lalamove Driver');
-    final displayName = cleanName.isNotEmpty ? '$cleanName 🛵' : '$fallbackDriverLabel 🛵';
+    final displayName = cleanName.isNotEmpty ? cleanName : fallbackDriverLabel;
+    final plate = _resolvedVehiclePlate;
+    final hasPhone = driverPhone != null && driverPhone.trim().isNotEmpty;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF0F172A) : Colors.white,
-        borderRadius: BorderRadius.circular(18),
+        color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
           width: 1,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
       ),
       child: Row(
         children: [
-          // Driver Avatar: Soft Pink Circle with Pink Delivery Moped Icon & Amber Active Dot Badge
           Stack(
             clipBehavior: Clip.none,
             children: [
               Container(
-                width: 48,
-                height: 48,
+                width: 46,
+                height: 46,
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFFED3973).withValues(alpha: 0.18) : const Color(0xFFFDE8EF),
+                  color: isDark
+                      ? AppColors.primary.withValues(alpha: 0.18)
+                      : AppColors.primary.withValues(alpha: 0.10),
                   shape: BoxShape.circle,
                 ),
                 child: ClipOval(
-                  child: (!isLalamove && _driverAvatar != null && _driverAvatar!.trim().isNotEmpty)
+                  child: (_driverAvatar != null && _driverAvatar!.trim().isNotEmpty)
                       ? Image.network(
                           _driverAvatar!,
-                          width: 48,
-                          height: 48,
+                          width: 46,
+                          height: 46,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _buildFallbackDriverIcon(isDark),
                         )
@@ -2213,16 +2283,16 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                 ),
               ),
               Positioned(
-                right: 1,
-                bottom: 1,
+                right: 0,
+                bottom: 0,
                 child: Container(
                   width: 11,
                   height: 11,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF59E0B),
+                    color: const Color(0xFF10B981),
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: isDark ? const Color(0xFF0F172A) : Colors.white,
+                      color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
                       width: 2,
                     ),
                   ),
@@ -2231,59 +2301,96 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
             ],
           ),
           const SizedBox(width: 12),
-
-          // Name with Scooter Emoji & Lalamove Delivery Subtitle
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  displayName,
-                  style: GoogleFonts.poppins(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        displayName,
+                        style: GoogleFonts.poppins(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    const Icon(
+                      PhosphorIconsFill.sealCheck,
+                      color: Color(0xFF0EA5E9),
+                      size: 15,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 3),
-                _buildPoweredByLalamoveBadge(
-                  isDark,
-                  logoHeight: 18,
-                  fontSize: 11.5,
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 7,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (plate.isNotEmpty) _buildVehiclePlateBadge(isDark, plate),
+                    _buildPoweredByLalamoveBadge(
+                      isDark,
+                      logoHeight: 16,
+                      fontSize: 11,
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-
-          // Quick Action: Call Button
+          const SizedBox(width: 8),
           GestureDetector(
             onTap: () => _callRider(driverPhone),
             child: Container(
-              width: 42,
-              height: 42,
+              width: 40,
+              height: 40,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFFEF4444), Color(0xFFF97316)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
+                gradient: hasPhone ? AppColors.primaryGradient : null,
+                color: hasPhone
+                    ? null
+                    : (isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)),
                 shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFEF4444).withValues(alpha: 0.35),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
+                boxShadow: hasPhone
+                    ? [
+                        BoxShadow(
+                          color: AppColors.primary.withValues(alpha: 0.30),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ]
+                    : null,
               ),
               child: const Center(
-                child: Icon(PhosphorIconsFill.phoneCall, color: Colors.white, size: 18),
+                child: Icon(PhosphorIconsFill.phoneCall, color: Colors.white, size: 17),
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildVehiclePlateBadge(bool isDark, String plate) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFF0F172A),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        plate,
+        style: GoogleFonts.poppins(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.7,
+          color: Colors.white,
+        ),
       ),
     );
   }
@@ -2303,15 +2410,37 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
       return _buildDeliveredFullScreenView(isDark);
     }
 
-    return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+      ),
+      child: Scaffold(
+      extendBody: true,
+      extendBodyBehindAppBar: true,
+      resizeToAvoidBottomInset: false,
+      backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFE5E3DF),
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          // ── Layer 1: REAL Map View (Full Screen Leaflet / OSM Tiles) ──
+          // ── Layer 1: REAL Map View (Edge-to-Edge Full Screen Behind Status Bar) ──
           Positioned.fill(
-            child: _webViewController != null
-                ? WebViewWidget(controller: _webViewController!)
-                : const Center(child: CircularProgressIndicator(color: AppColors.primary)),
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              removeBottom: true,
+              removeLeft: true,
+              removeRight: true,
+              child: _webViewController != null
+                  ? WebViewWidget(
+                      key: ValueKey(
+                        'tracking_webview_${_usingLalamoveShareLink ? "share_${_currentOrder.id}_$_loadedShareLinkUrl" : "leaflet_${_currentOrder.id}"}',
+                      ),
+                      controller: _webViewController!,
+                    )
+                  : const Center(child: CircularProgressIndicator(color: AppColors.primary)),
+            ),
           ),
 
           if (_isWebViewLoading)
@@ -2324,26 +2453,77 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
               ),
             ),
 
-          // ── Layer 2: Top Floating Navigation Bar (Minimize / Down Button) ──
+          // ── Layer 2: Top Floating Navigation Bar (Minimize + Order Details) ──
           Positioned(
             top: MediaQuery.of(context).padding.top + 8,
             left: 16,
-            child: GestureDetector(
-              onTap: () => Navigator.pop(context),
-              child: Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                  shape: BoxShape.circle,
-                  boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 8, offset: Offset(0, 3))],
+            right: 16,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                GestureDetector(
+                  onTap: () => Navigator.pop(context),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 8, offset: Offset(0, 3))],
+                    ),
+                    child: Icon(
+                      PhosphorIconsBold.caretDown,
+                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      size: 22,
+                    ),
+                  ),
                 ),
-                child: Icon(
-                  PhosphorIconsBold.caretDown,
-                  color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  size: 22,
+                GestureDetector(
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        settings: RouteSettings(name: 'order_detail_${_currentOrder.id}'),
+                        builder: (_) => OrderDetailScreen(
+                          order: _currentOrder,
+                          openedFromLiveTracking: true,
+                        ),
+                      ),
+                    );
+                    if (mounted && !_userCancelledSearch) {
+                      _pollOrderDetails(silent: true);
+                    }
+                  },
+                  child: Container(
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                      borderRadius: BorderRadius.circular(22),
+                      boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 8, offset: Offset(0, 3))],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          PhosphorIconsFill.receipt,
+                          color: AppColors.primary,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          _safeTranslate('order_details', 'Order Details'),
+                          style: GoogleFonts.poppins(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
 
@@ -2387,10 +2567,12 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
           ),
         ],
       ),
+      ),
     );
   }
 
   Widget _buildGrabStyleBottomSheet(bool isDark) {
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.62;
     return Container(
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : Colors.white,
@@ -2409,44 +2591,50 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         20,
         MediaQuery.paddingOf(context).bottom + 16,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── Grab Drag Handle ──
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: isDark ? Colors.white24 : const Color(0xFFE2E8F0),
-                borderRadius: BorderRadius.circular(2),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxSheetHeight),
+        child: SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ── Grab Drag Handle ──
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.white24 : const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(height: 12),
+
+              if (_lifecycleState == LalamoveLifecycleState.searching) ...[
+                _DualSegmentProgressBar(
+                  state: _lifecycleState,
+                  isDark: isDark,
+                ),
+                const SizedBox(height: 12),
+              ],
+
+              // ── Grab Ride Clean State View (No Bulky Stepper) ──
+              if (_lifecycleState == LalamoveLifecycleState.searching)
+                _buildGrabSearchingView(isDark)
+              else if (_lifecycleState == LalamoveLifecycleState.accepted ||
+                  _lifecycleState == LalamoveLifecycleState.arrived)
+                _buildGrabAssignedView(isDark)
+              else if (_lifecycleState == LalamoveLifecycleState.pickedUp)
+                _buildGrabDeliveringView(isDark)
+              else if (_lifecycleState == LalamoveLifecycleState.delivered)
+                const SizedBox.shrink()
+              else
+                _buildRejectedStateCard(),
+            ],
           ),
-          const SizedBox(height: 12),
-
-          if (_lifecycleState == LalamoveLifecycleState.searching) ...[
-            _DualSegmentProgressBar(
-              state: _lifecycleState,
-              isDark: isDark,
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // ── Grab Ride Clean State View (No Bulky Stepper) ──
-          if (_lifecycleState == LalamoveLifecycleState.searching)
-            _buildGrabSearchingView(isDark)
-          else if (_lifecycleState == LalamoveLifecycleState.accepted ||
-              _lifecycleState == LalamoveLifecycleState.arrived)
-            _buildGrabAssignedView(isDark)
-          else if (_lifecycleState == LalamoveLifecycleState.pickedUp)
-            _buildGrabDeliveringView(isDark)
-          else if (_lifecycleState == LalamoveLifecycleState.delivered)
-            const SizedBox.shrink()
-          else
-            _buildRejectedStateCard(),
-        ],
+        ),
       ),
     );
   }
@@ -2644,6 +2832,315 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
       ? _currentOrder.lastOrderNo
       : '#${_currentOrder.id}';
 
+  String get _resolvedVehiclePlate =>
+      (_driverPlate ?? _currentOrder.vehicleNo ?? '').trim();
+
+  String get _formattedPickupCode {
+    final raw = _pickupCode.replaceAll('#', '').trim();
+    if (raw.toUpperCase().startsWith('MT-')) return raw;
+    if (raw.contains('-')) {
+      final parts = raw.split('-');
+      if (parts.isNotEmpty && parts.last.trim().isNotEmpty) {
+        return 'MT-${parts.last.trim()}';
+      }
+    }
+    return 'MT-$raw';
+  }
+
+  Widget _buildDeliveryThemeHeader({
+    required bool isDark,
+    required String title,
+    required String subtitle,
+    required String badgeLabel,
+    bool highlightTitle = false,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (highlightTitle)
+                ShaderMask(
+                  blendMode: BlendMode.srcIn,
+                  shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
+                    Rect.fromLTWH(0, 0, bounds.width, bounds.height),
+                  ),
+                  child: Text(
+                    title,
+                    style: GoogleFonts.poppins(
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                      color: Colors.white,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                )
+              else
+                Text(
+                  title,
+                  style: GoogleFonts.poppins(
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              const SizedBox(height: 2),
+              Row(
+                children: [
+                  const Icon(PhosphorIconsFill.clock, size: 13, color: AppColors.primary),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: ShaderMask(
+                      blendMode: BlendMode.srcIn,
+                      shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
+                        Rect.fromLTWH(0, 0, bounds.width, bounds.height),
+                      ),
+                      child: Text(
+                        subtitle,
+                        style: GoogleFonts.poppins(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5.5),
+          decoration: BoxDecoration(
+            gradient: AppColors.primaryGradient,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.primary.withValues(alpha: 0.30),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            badgeLabel,
+            style: GoogleFonts.poppins(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOrderSummaryAndHandoverCard({
+    required bool isDark,
+    required bool isDelivering,
+    required bool isArrived,
+  }) {
+    final formattedOrderNo = _formattedPickupCode;
+    final handoverPin = _currentOrder.effectiveHandoverPin;
+    final customerName = _currentOrder.customerName.isNotEmpty
+        ? _currentOrder.customerName
+        : 'Customer';
+    final customerAvatar = _currentOrder.customerAvatar;
+    final custAddress = _currentOrder.deliveryAddressDetail.isNotEmpty
+        ? _currentOrder.deliveryAddressDetail
+        : (_currentOrder.customerAddress ?? '');
+    final totalText = _currentOrder.checkoutTotal > 0
+        ? '฿${_currentOrder.checkoutTotal.toStringAsFixed(0)}'
+        : '';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF0F172A) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isArrived
+              ? AppColors.primary.withValues(alpha: 0.45)
+              : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+          width: 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(13, 11, 13, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: formattedOrderNo));
+                      AppDialog.showToast(context, 'Order No copied: $formattedOrderNo');
+                    },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ORDER NO',
+                          style: GoogleFonts.poppins(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            color: isDark ? Colors.white54 : const Color(0xFF64748B),
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              formattedOrderNo,
+                              style: GoogleFonts.poppins(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(
+                              PhosphorIconsRegular.copy,
+                              size: 15,
+                              color: AppColors.primary,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFF59E0B), width: 1),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(PhosphorIconsBold.key, size: 13, color: Color(0xFFB45309)),
+                      const SizedBox(width: 5),
+                      Text(
+                        'PIN $handoverPin',
+                        style: GoogleFonts.poppins(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFB45309),
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.8,
+            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(13, 10, 13, 11),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.primary.withValues(alpha: 0.10),
+                  ),
+                  child: ClipOval(
+                    child: (customerAvatar != null && customerAvatar.trim().isNotEmpty)
+                        ? Image.network(
+                            customerAvatar,
+                            width: 36,
+                            height: 36,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => _buildFallbackCustomerAvatar(size: 36),
+                          )
+                        : _buildFallbackCustomerAvatar(size: 36),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (isDelivering) ...[
+                            const Icon(PhosphorIconsFill.mapPin, color: AppColors.primary, size: 14),
+                            const SizedBox(width: 4),
+                          ],
+                          Expanded(
+                            child: Text(
+                              customerName,
+                              style: GoogleFonts.poppins(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (totalText.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              totalText,
+                              style: GoogleFonts.poppins(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (custAddress.isNotEmpty)
+                        Text(
+                          custAddress,
+                          style: GoogleFonts.poppins(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: isDark ? Colors.white70 : const Color(0xFF64748B),
+                            height: 1.3,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildGrabSearchingView(bool isDark) {
     final pickupCode = _pickupCode;
     final custAddress = _currentOrder.deliveryAddressDetail.isNotEmpty
@@ -2791,17 +3288,18 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
           ),
         ),
 
-        // 4. Option X: Strict 2-Minute Boost Rider Matching Card (smoothly reveals after 120s)
-        AnimatedSize(
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-          child: (_searchSeconds >= _boostRevealSeconds || _addedTipTotal > 0)
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: _buildSearchingBoostCard(isDark),
-                )
-              : const SizedBox.shrink(),
-        ),
+        // 4. Option X: Strict 2-Minute Boost Rider Matching Card (hidden for now via _showBoostDriverMatchingCard)
+        if (_showBoostDriverMatchingCard)
+          AnimatedSize(
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+            child: (_searchSeconds >= _boostRevealSeconds || _addedTipTotal > 0)
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: _buildSearchingBoostCard(isDark),
+                  )
+                : const SizedBox.shrink(),
+          ),
         const SizedBox(height: 16),
 
         // 5. Cancel Search Button (Clean text button without icon)
@@ -3120,249 +3618,42 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         _currentOrder.riderName ??
         _safeTranslate('lalamove_driver', 'Lalamove Driver');
     final driverPhone = _driverPhone ?? _currentOrder.riderPhone;
-    final pickupCode = _pickupCode;
-    final shortOrderNo = _formatShortOrderNo(pickupCode);
-    final customerName = _currentOrder.customerName.isNotEmpty
-        ? _currentOrder.customerName
-        : 'Customer';
-    final customerAvatar = _currentOrder.customerAvatar;
-    final custAddress = _currentOrder.deliveryAddressDetail.isNotEmpty
-        ? _currentOrder.deliveryAddressDetail
-        : (_currentOrder.customerAddress ?? '');
+    final shortOrderNo = _formatShortOrderNo(_pickupCode);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 1. Status Header & ETA Headline
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (isArrived)
-                    ShaderMask(
-                      blendMode: BlendMode.srcIn,
-                      shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
-                        Rect.fromLTWH(0, 0, bounds.width, bounds.height),
-                      ),
-                      child: Text(
-                        _safeTranslate('courier_has_arrived', 'Driver has arrived!'),
-                        style: GoogleFonts.poppins(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    )
-                  else
-                    Text(
-                      _safeTranslate('courier_heading_to_store', 'Driver is heading to store'),
-                      style: GoogleFonts.poppins(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
-                      ),
-                    ),
-                  const SizedBox(height: 2),
-                  ShaderMask(
-                    blendMode: BlendMode.srcIn,
-                    shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
-                      Rect.fromLTWH(0, 0, bounds.width, bounds.height),
-                    ),
-                    child: Text(
-                      isArrived
-                          ? _safeTranslate('waiting_at_store_pickup', 'Waiting at store pickup point')
-                          : _safeTranslate('arriving_in_est', 'Arriving in ~3 minutes'),
-                      style: GoogleFonts.poppins(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5.5),
-              decoration: BoxDecoration(
-                gradient: AppColors.primaryGradient,
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFED3973).withValues(alpha: 0.35),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Text(
-                isArrived
-                    ? _safeTranslate('status_at_store', 'At Store')
-                    : _safeTranslate('status_on_the_way', 'On The Way'),
-                style: GoogleFonts.poppins(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-          ],
+        _buildDeliveryThemeHeader(
+          isDark: isDark,
+          title: isArrived
+              ? _safeTranslate('courier_has_arrived', 'Driver has arrived!')
+              : _safeTranslate('courier_heading_to_store', 'Driver is heading to store'),
+          subtitle: isArrived
+              ? _safeTranslate('waiting_at_store_pickup', 'Waiting at store pickup point')
+              : _safeTranslate('arriving_in_est', 'Arriving in ~3 minutes'),
+          badgeLabel: isArrived
+              ? _safeTranslate('status_at_store', 'At Store')
+              : _safeTranslate('status_on_the_way', 'On The Way'),
+          highlightTitle: isArrived,
         ),
-        const SizedBox(height: 14),
-
-        // 2. Grab-Style Driver Card (Clean White Style)
+        const SizedBox(height: 12),
         _buildGrabDriverCard(
           isDark: isDark,
           driverName: driverName,
           driverPhone: driverPhone,
         ),
-        const SizedBox(height: 12),
-
-        // 2b. Live Rider Waiting Timer & Handover Verification Checklist when Rider Arrived at Store
+        const SizedBox(height: 10),
         if (isArrived) ...[
           _buildRiderWaitingCountdownBanner(isDark),
           const SizedBox(height: 10),
           _buildFoodHandoverChecklistCard(isDark, shortOrderNo),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
         ],
-
-        // 3. Order & Customer Verification Card (Clean White Style)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isArrived
-                  ? AppColors.primary.withValues(alpha: 0.35)
-                  : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-              width: 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Column(
-            children: [
-              // Order Number Row
-              Row(
-                children: [
-                  const Icon(
-                    PhosphorIconsFill.receipt,
-                    color: AppColors.primary,
-                    size: 19,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    _safeTranslate('order_no_label', 'Order No: '),
-                    style: GoogleFonts.poppins(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white70 : const Color(0xFF64748B),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      shortOrderNo,
-                      style: GoogleFonts.poppins(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: pickupCode));
-                      AppDialog.showToast(context, 'Order No copied: $pickupCode');
-                    },
-                    child: const Icon(PhosphorIconsRegular.copy, size: 17, color: AppColors.primary),
-                  ),
-                ],
-              ),
-              Divider(
-                height: 16,
-                thickness: 0.7,
-                color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-              ),
-              // Customer Info Row (Avatar + Name + Dropoff summary)
-              Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.primary.withValues(alpha: 0.12),
-                    ),
-                    child: ClipOval(
-                      child: (customerAvatar != null && customerAvatar.trim().isNotEmpty)
-                          ? Image.network(
-                              customerAvatar,
-                              width: 36,
-                              height: 36,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => _buildFallbackCustomerAvatar(size: 36),
-                            )
-                          : _buildFallbackCustomerAvatar(size: 36),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              _safeTranslate('customer_label', 'Customer: '),
-                              style: GoogleFonts.poppins(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: const Color(0xFF64748B),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                customerName,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark ? Colors.white : const Color(0xFF0F172A),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (custAddress.isNotEmpty)
-                          Text(
-                            custAddress,
-                            style: GoogleFonts.poppins(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: isDark ? Colors.white70 : const Color(0xFF475569),
-                              height: 1.3,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        _buildOrderSummaryAndHandoverCard(
+          isDark: isDark,
+          isDelivering: false,
+          isArrived: isArrived,
         ),
       ],
     );
@@ -3434,7 +3725,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  '${_formatTimer(_arrivedWaitSeconds)} / ${_riderWaitFineMinutes}:00',
+                  '${_formatTimer(_arrivedWaitSeconds)} / $_riderWaitFineMinutes:00',
                   style: GoogleFonts.poppins(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w800,
@@ -4051,220 +4342,28 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         _currentOrder.riderName ??
         _safeTranslate('lalamove_driver', 'Lalamove Driver');
     final driverPhone = _driverPhone ?? _currentOrder.riderPhone;
-    final custAddress = _currentOrder.deliveryAddressDetail.isNotEmpty
-        ? _currentOrder.deliveryAddressDetail
-        : (_currentOrder.customerAddress ?? 'Customer Destination');
-    final customerName = _currentOrder.customerName.isNotEmpty
-        ? _currentOrder.customerName
-        : 'Customer';
-    final customerAvatar = _currentOrder.customerAvatar;
-    final pickupCode = _pickupCode;
-    final shortOrderNo = _formatShortOrderNo(pickupCode);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        // 1. Status Header & Headline
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _safeTranslate('order_out_for_delivery', 'Order Out for Delivery'),
-                    style: GoogleFonts.poppins(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white : const Color(0xFF0F172A),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  ShaderMask(
-                    blendMode: BlendMode.srcIn,
-                    shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
-                      Rect.fromLTWH(0, 0, bounds.width, bounds.height),
-                    ),
-                    child: Text(
-                      _safeTranslate('courier_en_route_customer', 'Driver is en route to customer'),
-                      style: GoogleFonts.poppins(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5.5),
-              decoration: BoxDecoration(
-                gradient: AppColors.primaryGradient,
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFED3973).withValues(alpha: 0.35),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Text(
-                _safeTranslate('status_delivering', 'Delivering'),
-                style: GoogleFonts.poppins(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-          ],
+        _buildDeliveryThemeHeader(
+          isDark: isDark,
+          title: _safeTranslate('order_out_for_delivery', 'Order Out for Delivery'),
+          subtitle: _safeTranslate('courier_en_route_customer', 'Driver is en route to customer'),
+          badgeLabel: _safeTranslate('status_delivering', 'Delivering'),
         ),
-        const SizedBox(height: 14),
-
-        // 2. Grab-Style Driver Card (Moved to the TOP)
+        const SizedBox(height: 12),
         _buildGrabDriverCard(
           isDark: isDark,
           driverName: driverName,
           driverPhone: driverPhone,
         ),
-        const SizedBox(height: 12),
-
-        // 3. Dropoff Destination & Order Card (Clean White Style)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF0F172A) : Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Order Number Row
-              Row(
-                children: [
-                  const Icon(
-                    PhosphorIconsFill.receipt,
-                    color: AppColors.primary,
-                    size: 19,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    _safeTranslate('order_no_label', 'Order No: '),
-                    style: GoogleFonts.poppins(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white70 : const Color(0xFF64748B),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      shortOrderNo,
-                      style: GoogleFonts.poppins(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
-                      ),
-                    ),
-                  ),
-                  GestureDetector(
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: pickupCode));
-                      AppDialog.showToast(context, 'Order No copied: $pickupCode');
-                    },
-                    child: const Icon(PhosphorIconsRegular.copy, size: 17, color: AppColors.primary),
-                  ),
-                ],
-              ),
-              Divider(
-                height: 16,
-                thickness: 0.7,
-                color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-              ),
-              // Dropoff Customer & Address Row
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: AppColors.primary.withValues(alpha: 0.12),
-                    ),
-                    child: ClipOval(
-                      child: (customerAvatar != null && customerAvatar.trim().isNotEmpty)
-                          ? Image.network(
-                              customerAvatar,
-                              width: 36,
-                              height: 36,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => _buildFallbackCustomerAvatar(size: 36),
-                            )
-                          : _buildFallbackCustomerAvatar(size: 36),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(PhosphorIconsFill.mapPin, color: Color(0xFFE11D48), size: 16),
-                            const SizedBox(width: 4),
-                            Text(
-                              _safeTranslate('dropoff_label', 'Dropoff: '),
-                              style: GoogleFonts.poppins(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: const Color(0xFF64748B),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                customerName,
-                                style: GoogleFonts.poppins(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: isDark ? Colors.white : const Color(0xFF0F172A),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          custAddress,
-                          style: GoogleFonts.poppins(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: isDark ? Colors.white70 : const Color(0xFF475569),
-                            height: 1.35,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        const SizedBox(height: 10),
+        _buildOrderSummaryAndHandoverCard(
+          isDark: isDark,
+          isDelivering: true,
+          isArrived: false,
         ),
       ],
     );
@@ -4339,8 +4438,10 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
 
   Future<void> _handleCancelSearch() async {
     _searchTimer?.cancel();
+    _stateRevision++;
+    _userCancelledSearch = true;
+    _cancelledLalamoveOrderId = _currentOrder.lalamoveOrderId?.trim();
     setState(() {
-      _simulatedStatus = null;
       _lifecycleState = LalamoveLifecycleState.rejected;
       _driverName = null;
       _driverPhone = null;
@@ -4360,7 +4461,11 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
             _currentOrder = _currentOrder.mergeFromJson(
               Map<String, dynamic>.from(res['order'] as Map),
             );
+            _cancelledLalamoveOrderId =
+                _currentOrder.lalamoveOrderId?.trim() ?? _cancelledLalamoveOrderId;
+            _lifecycleState = LalamoveLifecycleState.rejected;
           });
+          _syncMapStateToWebView();
         } catch (_) {}
       } else if (res['success'] != true && _isSandbox) {
         // Fallback simulation webhook only when running in sandbox/simulation
@@ -4400,8 +4505,10 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
       _showRiderWaitingPenaltyModal(waitedMinutes: _riderWaitFineMinutes + 1);
       return;
     }
+    _stateRevision++;
+    _userCancelledSearch = false;
+    _cancelledLalamoveOrderId = null;
     setState(() {
-      _simulatedStatus = null;
       _lifecycleState = LalamoveLifecycleState.searching;
       _driverName = null;
       _driverPhone = null;

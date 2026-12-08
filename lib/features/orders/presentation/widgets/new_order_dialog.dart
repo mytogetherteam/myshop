@@ -8,7 +8,6 @@ import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:my_shop/core/notifications/notification_service.dart';
 import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 import 'package:my_shop/features/orders/data/models/order_model.dart';
-import 'package:my_shop/features/orders/data/services/order_service.dart';
 
 class NewOrderDialog extends StatefulWidget {
   final OrderModel order;
@@ -82,7 +81,12 @@ class _NewOrderDialogState extends State<NewOrderDialog> with TickerProviderStat
       final type = event['type']?.toString();
 
       if (orderId == widget.order.id.toString()) {
-        if (type == 'ORDER_ACKNOWLEDGED' || status?.toUpperCase() == 'CANCELED') {
+        final upperStatus = status?.toUpperCase();
+        final resolvedOutOfPending = upperStatus != null &&
+            upperStatus.isNotEmpty &&
+            upperStatus != 'PENDING' &&
+            upperStatus != 'NEW';
+        if (type == 'ORDER_ACKNOWLEDGED' || resolvedOutOfPending) {
           if (mounted) {
             NotificationService.stopGlobalAlert();
             OrderAlertSoundManager.instance.stopAlert();
@@ -105,8 +109,8 @@ class _NewOrderDialogState extends State<NewOrderDialog> with TickerProviderStat
 
   void _dismissDialog() {
     HapticFeedback.lightImpact();
+    // Pause locally; do NOT acknowledge on backend so 30s reminders continue until Accepted/Canceled.
     OrderAlertSoundManager.instance.stopAlert();
-    OrderService().acknowledgeOrder(widget.order.id.toString());
     if (mounted) {
       Navigator.of(context).maybePop();
     }
@@ -115,7 +119,6 @@ class _NewOrderDialogState extends State<NewOrderDialog> with TickerProviderStat
   void _acceptAndViewOrder() {
     HapticFeedback.heavyImpact();
     OrderAlertSoundManager.instance.stopAlert();
-    OrderService().acknowledgeOrder(widget.order.id.toString());
     widget.onViewOrder();
   }
 

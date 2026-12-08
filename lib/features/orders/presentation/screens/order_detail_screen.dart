@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -11,12 +12,14 @@ import 'package:intl/intl.dart';
 import 'package:my_shop/core/presentation/widgets/animated_ellipsis_text.dart';
 import 'package:my_shop/core/network/websocket_service.dart';
 import '../../data/models/order_model.dart';
+import '../../data/services/lalamove_webview_cache.dart';
 import '../../data/services/order_service.dart';
 import '../widgets/status_progress_indicator.dart';
 import 'package:my_shop/core/presentation/widgets/custom_loading_indicator.dart';
 import 'package:my_shop/core/presentation/widgets/skeleton.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 import 'package:my_shop/core/utils/price_formatter.dart';
 import 'package:my_shop/core/presentation/widgets/gradient_widgets.dart';
 import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
@@ -73,8 +76,13 @@ void _showAppNotInstalledSnackbar(BuildContext context, String name) {
 
 class OrderDetailScreen extends StatefulWidget {
   final OrderModel order;
+  final bool openedFromLiveTracking;
 
-  const OrderDetailScreen({super.key, required this.order});
+  const OrderDetailScreen({
+    super.key,
+    required this.order,
+    this.openedFromLiveTracking = false,
+  });
 
   @override
   State<OrderDetailScreen> createState() => _OrderDetailScreenState();
@@ -142,6 +150,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   bool _hasShownCouponModal = false;
   bool _hasShownPaymentModal = false;
   bool _isInitialOrderFetch = true;
+  OrderFlowTimes _orderFlowTimes = OrderService.cachedFlowTimes;
   BuildContext? _acceptModalSheetContext;
 
   void _dismissAcceptModalIfOpen() {
@@ -158,6 +167,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
   }
 
+  Future<void> _loadOrderFlowTimes() async {
+    final times = await OrderService().getOrderFlowTimes();
+    if (!mounted) return;
+    if (times.pendingCancelMinutes != _orderFlowTimes.pendingCancelMinutes ||
+        times.pendingWarnMinutes != _orderFlowTimes.pendingWarnMinutes) {
+      setState(() => _orderFlowTimes = times);
+    }
+  }
+
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -166,14 +184,18 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     _currentOrder = widget.order;
     _lalamoveTipAdded = _currentOrder.lalamovePriorityFee.round();
 
-    // Auto-acknowledge if the order is still PENDING and opened directly
-    if (_currentOrder.status == 'PENDING') {
-      OrderService().acknowledgeOrder(_currentOrder.id.toString());
+    // Option B: Pause alarm on this device while the merchant inspects OrderDetailScreen;
+    // do NOT acknowledge on backend so other devices & 30s reminders stay active until Accepted/Canceled.
+    final initialUpper = _currentOrder.status.toUpperCase();
+    if (initialUpper == 'PENDING' || initialUpper == 'NEW') {
+      OrderAlertSoundManager.setActiveViewingOrderId(_currentOrder.id.toString());
+      OrderAlertSoundManager.instance.stopAlert();
     }
 
     _setupWebSocketListener();
     _setupChatListener();
     _fetchOrderDetails();
+    _loadOrderFlowTimes();
     _fetchChatUnreadCount();
     _startChatWindowTicker();
     _initControllers();
@@ -182,6 +204,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     // Eagerly load the saved drivers so the picker is always populated,
     // regardless of whether the order payload carried any.
     _loadDrivers();
+    _syncLalamoveWebViewPrewarm();
 
     _scrollController.addListener(() {
       if (_scrollController.offset > 80 && !_isScrolled) {
@@ -450,6 +473,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           _initControllers();
           _isFirstLoading = false;
         });
+        _syncLalamoveWebViewPrewarm();
         _startChatWindowTicker();
         // Always (re)load the shop's full rider roster so the picker shows every
         // saved rider, regardless of what the order payload carried.
@@ -474,8 +498,39 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
   }
 
+  void _syncLalamoveWebViewPrewarm() {
+    if (_currentOrder.isPickupFulfillment) return;
+    final upper = _currentOrder.status.toUpperCase();
+    if (upper == 'DELIVERED' || upper == 'CANCELED') {
+      LalamoveWebViewCache.instance.evict(_currentOrder.id.toString());
+      return;
+    }
+    if (!_isOrderVerifiedFlow) return;
+    if (upper != 'COOKING' && upper != 'READY_FOR_PICKUP' && upper != 'ON_THE_WAY') {
+      return;
+    }
+    final url = _currentOrder.trackingUrl;
+    if (LalamoveWebViewCache.isLalamoveShareUrl(url)) {
+      LalamoveWebViewCache.instance.prewarm(
+        orderId: _currentOrder.id.toString(),
+        trackingUrl: url!,
+      );
+    }
+  }
+
   @override
   void dispose() {
+    final idStr = _currentOrder.id.toString();
+    if (OrderAlertSoundManager.activeViewingOrderId == idStr) {
+      OrderAlertSoundManager.setActiveViewingOrderId(null);
+    }
+    final upperStatus = _currentOrder.status.toUpperCase();
+    if (upperStatus == 'PENDING' || upperStatus == 'NEW') {
+      // Merchant backed out without accepting or cancelling — resume alert immediately.
+      OrderAlertSoundManager.instance.resumePendingOrderAlert();
+    } else {
+      OrderAlertSoundManager.instance.stopAlert();
+    }
     _scrollController.dispose();
     _wsSubscription?.cancel();
     _chatSubscription?.cancel();
@@ -609,6 +664,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             _currentOrder = _currentOrder.mergeFromJson(event['order']);
             if (_currentOrder.status == 'CANCELED') {
               _dismissAcceptModalIfOpen();
+            }
+            final nextUpper = _currentOrder.status.toUpperCase();
+            if (nextUpper != 'PENDING' && nextUpper != 'NEW') {
+              if (OrderAlertSoundManager.activeViewingOrderId ==
+                  _currentOrder.id.toString()) {
+                OrderAlertSoundManager.setActiveViewingOrderId(null);
+              }
+              OrderAlertSoundManager.instance.stopAlert();
             }
             _initControllers();
           }
@@ -3172,15 +3235,19 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   }
 
   /// Shop may cancel any active order before terminal completion (DELIVERED / PICKED_UP / CANCELED),
-  /// except verified Lalamove delivery orders once they reach READY_FOR_PICKUP or ON_THE_WAY.
+  /// except verified delivery orders once payment is verified / preparing (PAYMENT_VERIFIED, COOKING,
+  /// READY_FOR_PICKUP, ON_THE_WAY) — only MyTogether Admin may cancel after payment is verified.
   bool _isOrderCancelable(String status) {
     final upper = status.toUpperCase();
     if (upper == 'DELIVERED' || upper == 'CANCELED' || upper == 'PICKED_UP') {
       return false;
     }
-    if (_isOrderVerifiedFlow &&
+    if ((_isOrderVerifiedFlow || _isVerifiedShop) &&
         !_currentOrder.isPickupFulfillment &&
-        (upper == 'READY_FOR_PICKUP' || upper == 'ON_THE_WAY')) {
+        (upper == 'PAYMENT_VERIFIED' ||
+            upper == 'COOKING' ||
+            upper == 'READY_FOR_PICKUP' ||
+            upper == 'ON_THE_WAY')) {
       return false;
     }
     return true;
@@ -3243,27 +3310,29 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: const Color(0xFF0284C7)),
             ),
           ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _handleCancelOrder();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFEF4444),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          if (_isOrderCancelable(_currentOrder.status))
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _handleCancelOrder();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFEF4444),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              child: Text(
+                'Cancel Order',
+                style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
             ),
-            child: Text(
-              'Cancel Order',
-              style: GoogleFonts.poppins(fontWeight: FontWeight.bold, fontSize: 13),
-            ),
-          ),
         ],
       ),
     );
   }
 
   Future<void> _handleCancelOrder() async {
+    if (!_isOrderCancelable(_currentOrder.status)) return;
     final hasLalamoveRider = _currentOrder.isLalamoveDelivery &&
         (_currentOrder.status == 'READY_FOR_PICKUP' ||
             _currentOrder.status == 'ON_THE_WAY' ||
@@ -3616,7 +3685,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     ),
                   ),
                   (_currentOrder.status == 'PENDING' || _currentOrder.status == 'NEW')
-                      ? _OrderAcceptCountdownTimer(createdAt: _currentOrder.createdAt)
+                      ? _OrderAcceptCountdownTimer(
+                          createdAt: _currentOrder.createdAt,
+                          acceptWindowMinutes: _orderFlowTimes.pendingCancelMinutes,
+                          warnAfterMinutes: _orderFlowTimes.pendingWarnMinutes,
+                        )
                       : (_currentOrder.status == 'CANCELED'
                           ? Text(
                               _getLocalizedStatusName(_currentOrder, context),
@@ -4265,80 +4338,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
   }
 
-  Future<void> _reDispatchLalamove() async {
-    final t = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            const Icon(PhosphorIconsFill.arrowsClockwise, color: Color(0xFFFF6A00), size: 24),
-            const SizedBox(width: 8),
-            Text(t?.translate('redispatch_rider') ?? 'Re-Dispatch Rider', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        content: const Text(
-          'Do you want to request a new Lalamove rider for this order? '
-          'The previous rider request will be replaced.',
-          style: TextStyle(fontSize: 13, height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(t?.translate('cancel') ?? 'Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFFF6A00),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(t?.translate('redispatch_rider') ?? 'Re-Dispatch'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _isDispatchingLalamove = true);
-    try {
-      final res = await OrderService().dispatchWithProvider(
-        _currentOrder.id.toString(),
-        provider: 'LALAMOVE',
-      );
-      if (res['success'] == true) {
-        final rawUrl = res['trackingUrl'] ?? (res['data'] is Map ? res['data']['trackingUrl'] : null);
-        final urlStr = rawUrl?.toString();
-        if (urlStr != null && urlStr.isNotEmpty) {
-          _deliveryTrackingUrlController.text = urlStr;
-        }
-        if (mounted) {
-          AppDialog.showToast(
-            context,
-            'New Lalamove rider requested! Live tracking updated.',
-            isError: false,
-          );
-        }
-        await _fetchOrderDetails(showLoading: false);
-        if (mounted) {
-          _openTrackingUrl(_currentOrder.trackingUrl ?? urlStr);
-        }
-      } else {
-        if (mounted) {
-          final errorMsg = res['message']?.toString() ?? 'Failed to re-dispatch Lalamove.';
-          AppDialog.showToast(context, errorMsg, isError: true);
-        }
-      }
-    } catch (e) {
-      if (mounted) AppDialog.showToast(context, 'Error: $e', isError: true);
-    } finally {
-      if (mounted) setState(() => _isDispatchingLalamove = false);
-    }
-  }
-
   Future<void> _handleAddLalamoveTip(int tipAmount) async {
     final t = AppLocalizations.of(context);
     final isBurmese = Localizations.localeOf(context).languageCode == 'my';
@@ -4429,84 +4428,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       if (mounted) AppDialog.showToast(context, 'Error: $e', isError: true);
     } finally {
       if (mounted) setState(() => _isAddingTip = false);
-    }
-  }
-
-  Future<void> _switchToShopDriver() async {
-    final t = AppLocalizations.of(context);
-    final riders = _availableDrivers;
-    if (riders.isEmpty) {
-      AppDialog.showToast(context, 'No internal shop drivers available.', isError: true);
-      return;
-    }
-
-    int? selectedId = _selectedDriverId ?? riders.first.id;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(t?.translate('switch_to_shop_driver') ?? 'Switch to Shop Driver', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Select an in-house delivery driver to take over this order:', style: TextStyle(fontSize: 13)),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<int>(
-                value: selectedId,
-                items: riders.map((r) => DropdownMenuItem(
-                  value: r.id,
-                  child: Text('${r.name} (${r.phone ?? r.vehicleNo ?? "Active"})'),
-                )).toList(),
-                onChanged: (val) => setDialogState(() => selectedId = val),
-                decoration: InputDecoration(
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t?.translate('cancel') ?? 'Cancel')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Assign & Dispatch'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (confirmed != true || selectedId == null || !mounted) return;
-
-    setState(() => _isUpdating = true);
-    try {
-      final res = await OrderService().dispatchWithProvider(
-        _currentOrder.id.toString(),
-        provider: 'OWN_FLEET',
-        driverId: selectedId,
-      );
-      if (res['success'] == true) {
-        if (mounted) {
-          AppDialog.showToast(context, 'Switched to shop driver successfully!', isError: false);
-        }
-        await _fetchOrderDetails(showLoading: false);
-      } else {
-        if (mounted) {
-          final errorMsg = res['message']?.toString() ?? 'Failed to assign shop driver.';
-          AppDialog.showToast(context, errorMsg, isError: true);
-        }
-      }
-    } catch (e) {
-      if (mounted) AppDialog.showToast(context, 'Error: $e', isError: true);
-    } finally {
-      if (mounted) setState(() => _isUpdating = false);
     }
   }
 
@@ -5419,9 +5340,19 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
   Future<void> _openTrackingUrl(String? rawUrl) async {
     if (!mounted) return;
-    Navigator.push(
+    // Smart Stack Navigation (Zero Loop):
+    // 1. If OrderDetailScreen was opened from LiveDeliveryTrackingScreen's "Order Details" pill,
+    //    simply pop back to the existing LiveDeliveryTrackingScreen underneath (preserves live map).
+    // 2. Otherwise (e.g. transitioning from COOKING via "Ready & Find Rider"), replace OrderDetailScreen
+    //    with LiveDeliveryTrackingScreen so the active Lalamove stack stays max 2 levels deep.
+    if (widget.openedFromLiveTracking && Navigator.canPop(context)) {
+      Navigator.pop(context);
+      return;
+    }
+    Navigator.pushReplacement(
       context,
       MaterialPageRoute(
+        settings: RouteSettings(name: 'live_lalamove_${_currentOrder.id}'),
         builder: (_) => LiveDeliveryTrackingScreen(
           order: _currentOrder,
           shopLatitude: _shopLatitude,
@@ -5494,12 +5425,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             : rider?.vehicleNo);
     final trackingUrl = _currentOrder.trackingUrl;
     final hasTrackingUrl = trackingUrl != null && trackingUrl.trim().isNotEmpty;
-    final pickupCode = _currentOrder.lastOrderNo.trim().isNotEmpty
-        ? _currentOrder.lastOrderNo
+    final cleanNo = _cleanOrderNo(_currentOrder.lastOrderNo);
+    final formattedOrderNo = _currentOrder.lastOrderNo.trim().isNotEmpty
+        ? 'MT-$cleanNo'
         : '#${_currentOrder.id}';
     final proofPhotoUrl = _currentOrder.proofPhotoUrl;
 
-    const brandOrange = Color(0xFFFF6A00);
+    const brandPrimary = AppColors.primary;
     const emeraldGreen = Color(0xFF10B981);
 
     // Delivery Phase title & color
@@ -5510,13 +5442,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       phaseColor = emeraldGreen;
     } else if (isSearchingRider) {
       phaseTitle = _safeTranslate('finding_nearby_courier', 'Finding Nearby Courier...');
-      phaseColor = brandOrange;
+      phaseColor = brandPrimary;
     } else if (_currentOrder.status == 'ON_THE_WAY') {
       phaseTitle = _safeTranslate('courier_delivering_to_customer', 'Out for Delivery • En Route to Customer');
-      phaseColor = const Color(0xFF2563EB);
+      phaseColor = isLalamove ? brandPrimary : const Color(0xFF2563EB);
     } else {
       phaseTitle = _safeTranslate('courier_matched_heading_to_store', 'Courier Matched • Heading to Store');
-      phaseColor = brandOrange;
+      phaseColor = brandPrimary;
     }
 
     return Container(
@@ -5525,12 +5457,12 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
-          color: (isLalamove ? brandOrange : AppColors.primary).withValues(alpha: 0.25),
+          color: AppColors.primary.withValues(alpha: 0.25),
           width: 1.5,
         ),
         boxShadow: [
           BoxShadow(
-            color: (isLalamove ? brandOrange : AppColors.primary).withValues(alpha: 0.08),
+            color: AppColors.primary.withValues(alpha: 0.08),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -5581,7 +5513,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: isLalamove ? brandOrange : AppColors.primary,
+                    gradient: AppColors.primaryGradient,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
@@ -5609,22 +5541,27 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ── Pickup Code Bar (Standard for Handover Verification) ──
+                // ── Order No & Handover PIN Bar ────────────────────────
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                    gradient: LinearGradient(
+                      colors: [
+                        const Color(0xFFED3973).withValues(alpha: isDark ? 0.14 : 0.07),
+                        const Color(0xFFEFA240).withValues(alpha: isDark ? 0.10 : 0.05),
+                      ],
+                    ),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                      color: AppColors.primary.withValues(alpha: isDark ? 0.30 : 0.20),
                     ),
                   ),
                   child: Row(
                     children: [
-                      Icon(PhosphorIconsBold.ticket, size: 16, color: isLalamove ? brandOrange : Theme.of(context).hintColor),
+                      const Icon(PhosphorIconsBold.receipt, size: 16, color: AppColors.primary),
                       const SizedBox(width: 8),
                       Text(
-                        'Pickup Code: ',
+                        'Order No: ',
                         style: GoogleFonts.poppins(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -5633,7 +5570,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       ),
                       Expanded(
                         child: Text(
-                          pickupCode,
+                          formattedOrderNo,
                           style: GoogleFonts.poppins(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
@@ -5672,15 +5609,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       const SizedBox(width: 4),
                       InkWell(
                         onTap: () {
-                          Clipboard.setData(ClipboardData(text: pickupCode));
-                          AppDialog.showToast(context, 'Pickup code copied');
+                          Clipboard.setData(ClipboardData(text: formattedOrderNo));
+                          AppDialog.showToast(context, 'Order No copied: $formattedOrderNo');
                         },
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
                           child: Icon(
                             PhosphorIconsRegular.copy,
                             size: 16,
-                            color: isLalamove ? brandOrange : AppColors.primary,
+                            color: AppColors.primary,
                           ),
                         ),
                       ),
@@ -5705,15 +5642,33 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                         width: 46,
                         height: 46,
                         decoration: BoxDecoration(
-                          color: (isLalamove ? brandOrange : AppColors.primary).withValues(alpha: 0.12),
+                          color: brandPrimary.withValues(alpha: 0.12),
                           shape: BoxShape.circle,
                         ),
-                        child: Center(
-                          child: Icon(
-                            PhosphorIconsFill.moped,
-                            color: isLalamove ? brandOrange : AppColors.primary,
-                            size: 24,
-                          ),
+                        child: ClipOval(
+                          child: (!isSearchingRider &&
+                                  _currentOrder.riderAvatar != null &&
+                                  _currentOrder.riderAvatar!.trim().isNotEmpty)
+                              ? Image.network(
+                                  _currentOrder.riderAvatar!,
+                                  width: 46,
+                                  height: 46,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => const Center(
+                                    child: Icon(
+                                      PhosphorIconsFill.moped,
+                                      color: brandPrimary,
+                                      size: 24,
+                                    ),
+                                  ),
+                                )
+                              : const Center(
+                                  child: Icon(
+                                    PhosphorIconsFill.moped,
+                                    color: brandPrimary,
+                                    size: 24,
+                                  ),
+                                ),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -5780,10 +5735,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                             width: 38,
                             height: 38,
                             decoration: BoxDecoration(
-                              color: emeraldGreen.withValues(alpha: 0.12),
+                              color: (isLalamove ? brandPrimary : emeraldGreen).withValues(alpha: 0.12),
                               shape: BoxShape.circle,
                             ),
-                            child: Icon(PhosphorIconsFill.phoneCall, color: emeraldGreen, size: 18),
+                            child: Icon(
+                              PhosphorIconsFill.phoneCall,
+                              color: isLalamove ? brandPrimary : emeraldGreen,
+                              size: 18,
+                            ),
                           ),
                         ),
                     ],
@@ -5818,7 +5777,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                               decoration: BoxDecoration(
-                                color: brandOrange,
+                                gradient: AppColors.primaryGradient,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: const Row(
@@ -5847,23 +5806,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   SizedBox(
                     width: double.infinity,
                     height: 46,
-                    child: ElevatedButton.icon(
+                    child: PrimaryGradientButton(
                       onPressed: () => _openTrackingUrl(trackingUrl),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF0F172A),
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      icon: const Icon(PhosphorIconsFill.navigationArrow, color: Color(0xFFFF6A00), size: 18),
-                      label: Text(
-                        _safeTranslate('track_live_gps', 'Track Courier on Live GPS Map ↗'),
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      borderRadius: 12,
+                      gradient: isLalamove
+                          ? AppColors.primaryGradient
+                          : const LinearGradient(
+                              colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
+                            ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            PhosphorIconsFill.navigationArrow,
+                            color: isLalamove ? Colors.white : brandPrimary,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _safeTranslate('track_live_gps', 'Track Courier on Live GPS Map ↗'),
+                            style: GoogleFonts.poppins(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -5931,54 +5899,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                ],
-
-                // ── Secondary Management Row (Re-dispatch / Switch Driver) ─
-                if (isLalamove &&
-                    _isOrderVerifiedFlow &&
-                    (_currentOrder.status == 'COOKING' ||
-                        _currentOrder.status == 'READY_FOR_PICKUP' ||
-                        _currentOrder.status == 'ON_THE_WAY')) ...[
-                  const Divider(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _isDispatchingLalamove ? null : _reDispatchLalamove,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Theme.of(context).hintColor,
-                            side: BorderSide(color: Theme.of(context).dividerColor),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                          ),
-                          icon: const Icon(PhosphorIconsFill.arrowsClockwise, size: 14),
-                          label: Text(
-                            _isDispatchingLalamove
-                                ? 'Re-Dispatching...'
-                                : (t?.translate('redispatch_rider') ?? 'Re-Dispatch'),
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _switchToShopDriver,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Theme.of(context).hintColor,
-                            side: BorderSide(color: Theme.of(context).dividerColor),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                          ),
-                          icon: const Icon(PhosphorIconsFill.moped, size: 14),
-                          label: Text(
-                            t?.translate('switch_to_shop_driver') ?? 'Shop Driver',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ],
               ],
             ),
@@ -6479,9 +6399,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _currentOrder.status == 'PAYMENT_SLIP_REQUESTED'
-                            ? 'Customer pays via PromptPay QR / TrueMoney. System auto-verifies upon payment.'
-                            : 'Paid directly via PromptPay / TrueMoney. No manual slip verification needed.',
+                        _currentOrder.isCompanySlipPayment
+                            ? (_currentOrder.status == 'PAYMENT_SLIP_REQUESTED'
+                                ? 'Customer pays via MyTogether Bank QR / PromptPay. System auto-verifies upon slip upload.'
+                                : 'Auto-verified by MyTogether. No manual slip verification needed.')
+                            : (_currentOrder.status == 'PAYMENT_SLIP_REQUESTED'
+                                ? 'Customer pays via PromptPay QR / TrueMoney. System auto-verifies upon payment.'
+                                : 'Paid directly via PromptPay / TrueMoney. No manual slip verification needed.'),
                         style: GoogleFonts.poppins(
                           fontSize: 11,
                           color: _currentOrder.status == 'PAYMENT_SLIP_REQUESTED'
@@ -8250,7 +8174,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     child: Text(
                       _currentOrder.isCodPayment
                           ? 'Cash on Delivery (COD): Lalamove rider pays food cash at counter and collects cash from customer.'
-                          : 'Digital checkout amount locked. Direct payment via PromptPay / TrueMoney.',
+                          : _currentOrder.isCompanySlipPayment
+                              ? 'Digital checkout amount locked. Auto-verified by MyTogether via Bank QR / PromptPay.'
+                              : 'Digital checkout amount locked. Direct payment via PromptPay / TrueMoney.',
                       style: GoogleFonts.poppins(
                         fontSize: 11,
                         color: const Color(0xFF10B981),
@@ -9774,7 +9700,7 @@ Widget _buildConfirmationForm() {
             const SizedBox(height: 14),
             // 5-Stage Stepper: unified progress bar style with live animation!
             StatusProgressIndicator(
-              key: ValueKey('${_currentOrder.status}_stepper_${_isOrderVerifiedFlow}'),
+              key: ValueKey('${_currentOrder.status}_stepper_$_isOrderVerifiedFlow'),
               status: _currentOrder.status,
               isPickup: _currentOrder.isPickupFulfillment,
               isVerifiedDelivery: _isOrderVerifiedFlow,
@@ -9816,20 +9742,21 @@ Widget _buildConfirmationForm() {
               ],
             ),
           ),
-          ElevatedButton(
-            onPressed: _handleCancelOrder,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFEF4444),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          if (_isOrderCancelable(_currentOrder.status))
+            ElevatedButton(
+              onPressed: _handleCancelOrder,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFEF4444),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text(
+                'Cancel',
+                style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.bold),
+              ),
             ),
-            child: Text(
-              'Cancel',
-              style: GoogleFonts.poppins(fontSize: 11, fontWeight: FontWeight.bold),
-            ),
-          ),
         ],
       ),
     );
@@ -10341,7 +10268,6 @@ Widget _buildConfirmationForm() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = Theme.of(context).cardColor;
     final status = _currentOrder.status.toUpperCase();
-    final t = AppLocalizations.of(context);
 
     if (status == 'AWAITING_APPROVAL' &&
         _currentOrder.paymentSlipUrl != null &&
@@ -10363,6 +10289,11 @@ Widget _buildConfirmationForm() {
     if (status == 'READY_FOR_PICKUP') {
       final hasRider = _currentOrder.riderName != null && _currentOrder.riderName!.trim().isNotEmpty;
       final cleanNo = _cleanOrderNo(_currentOrder.lastOrderNo);
+      final isVerifiedDeliveryTheme = !_currentOrder.isPickupFulfillment &&
+          (_currentOrder.isLalamoveDelivery || _isOrderVerifiedFlow);
+      final accentColor = isVerifiedDeliveryTheme
+          ? AppColors.primary
+          : const Color(0xFF10B981);
 
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -10379,24 +10310,44 @@ Widget _buildConfirmationForm() {
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        color: accentColor.withValues(alpha: 0.14),
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(PhosphorIconsFill.package, color: Color(0xFF10B981), size: 20),
+                      child: Icon(
+                        PhosphorIconsFill.package,
+                        color: accentColor,
+                        size: 20,
+                      ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Food Packed & Ready for Pickup 📦',
-                            style: GoogleFonts.poppins(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF10B981),
+                          if (isVerifiedDeliveryTheme)
+                            ShaderMask(
+                              blendMode: BlendMode.srcIn,
+                              shaderCallback: (bounds) => AppColors.primaryGradient.createShader(
+                                Rect.fromLTWH(0, 0, bounds.width, bounds.height),
+                              ),
+                              child: Text(
+                                'Food Packed & Ready for Pickup 📦',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            )
+                          else
+                            Text(
+                              'Food Packed & Ready for Pickup 📦',
+                              style: GoogleFonts.poppins(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: accentColor,
+                              ),
                             ),
-                          ),
                           Text(
                             hasRider
                                 ? 'Courier ${_currentOrder.riderName ?? ""} (${_currentOrder.vehicleNo ?? ""}) will arrive shortly.'
@@ -10415,78 +10366,87 @@ Widget _buildConfirmationForm() {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+                    gradient: isVerifiedDeliveryTheme
+                        ? LinearGradient(
+                            colors: [
+                              const Color(0xFFED3973).withValues(alpha: isDark ? 0.14 : 0.08),
+                              const Color(0xFFEFA240).withValues(alpha: isDark ? 0.10 : 0.06),
+                            ],
+                          )
+                        : null,
+                    color: isVerifiedDeliveryTheme
+                        ? null
+                        : (isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9)),
                     borderRadius: BorderRadius.circular(10),
+                    border: isVerifiedDeliveryTheme
+                        ? Border.all(
+                            color: accentColor.withValues(alpha: isDark ? 0.35 : 0.25),
+                          )
+                        : null,
                   ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          const Icon(PhosphorIconsFill.ticket, size: 16, color: Color(0xFF10B981)),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Pickup Code: MT-$cleanNo',
-                            style: GoogleFonts.poppins(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? Colors.white : const Color(0xFF1E293B),
-                            ),
-                          ),
-                        ],
+                      Icon(
+                        isVerifiedDeliveryTheme ? PhosphorIconsFill.receipt : PhosphorIconsFill.ticket,
+                        size: 16,
+                        color: accentColor,
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          isVerifiedDeliveryTheme
+                              ? 'Order No: MT-$cleanNo'
+                              : 'Pickup Code: MT-$cleanNo',
+                          style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: isDark ? Colors.white : const Color(0xFF1E293B),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (isVerifiedDeliveryTheme) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFEF3C7),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFFF59E0B), width: 1),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(PhosphorIconsBold.key, size: 11, color: Color(0xFFB45309)),
+                              const SizedBox(width: 4),
+                              Text(
+                                'PIN ${_currentOrder.effectiveHandoverPin}',
+                                style: GoogleFonts.poppins(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFFB45309),
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 6),
                       GestureDetector(
                         onTap: () {
                           Clipboard.setData(ClipboardData(text: 'MT-$cleanNo'));
-                          AppDialog.showToast(context, 'Pickup code copied');
+                          AppDialog.showToast(
+                            context,
+                            isVerifiedDeliveryTheme ? 'Order No copied: MT-$cleanNo' : 'Pickup code copied',
+                          );
                         },
-                        child: const Icon(PhosphorIconsRegular.copy, size: 16, color: Color(0xFF10B981)),
+                        child: Icon(PhosphorIconsRegular.copy, size: 16, color: accentColor),
                       ),
                     ],
                   ),
                 ),
-                if (_currentOrder.isLalamoveDelivery) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _isDispatchingLalamove ? null : _reDispatchLalamove,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Theme.of(context).hintColor,
-                            side: BorderSide(color: Theme.of(context).dividerColor),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                          ),
-                          icon: const Icon(PhosphorIconsFill.arrowsClockwise, size: 14),
-                          label: Text(
-                            _isDispatchingLalamove
-                                ? 'Re-Dispatching...'
-                                : (t?.translate('redispatch_rider') ?? 'Re-Dispatch'),
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _switchToShopDriver,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Theme.of(context).hintColor,
-                            side: BorderSide(color: Theme.of(context).dividerColor),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                          ),
-                          icon: const Icon(PhosphorIconsFill.moped, size: 14),
-                          label: Text(
-                            t?.translate('switch_to_shop_driver') ?? 'Shop Driver',
-                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
               ],
             ),
           ),
@@ -11822,4 +11782,684 @@ class _FullScreenTextInput extends StatefulWidget {
   State<_FullScreenTextInput> createState() => _FullScreenTextInputState();
 }
 
-... [truncated for diff preview]
+class _FullScreenTextInputState extends State<_FullScreenTextInput> {
+  late TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Widget _buildAppIcon({
+    required String name,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              name,
+              style: GoogleFonts.poppins(
+                color: Theme.of(context).cardColor,
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Open $name',
+            style: GoogleFonts.poppins(
+              color: (Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFFCBD5E1)
+                  : const Color(0xFF64748B)),
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final available =
+        media.size.height - media.viewInsets.bottom - media.padding.top - 16;
+    final maxHeight = available < 0 ? 0.0 : available;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).cardColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + media.padding.bottom),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+            Text(
+              widget.label,
+              style: GoogleFonts.poppins(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: (Theme.of(context).brightness == Brightness.dark
+                    ? Colors.white
+                    : const Color(0xFF1E293B)),
+              ),
+            ),
+            if (widget.description != null) ...[
+              SizedBox(height: 8),
+              Text(
+                widget.description!,
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  color: (Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF64748B)),
+                ),
+              ),
+            ],
+            SizedBox(height: 24),
+            if (widget.showDeliveryApps) ...[
+              Text(
+                'Calculate delivery fee',
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: (Theme.of(context).brightness == Brightness.dark
+                      ? Colors.white
+                      : const Color(0xFF1E293B)),
+                ),
+              ),
+              SizedBox(height: 12),
+              Row(
+                children: [
+                  _buildAppIcon(
+                    name: 'Bolt',
+                    color: const Color(0xFF32C671),
+                    onTap: () async {
+                      final url = Uri.parse('bolt://');
+                      try {
+                        await launchUrl(
+                          url,
+                          mode: LaunchMode.externalApplication,
+                        );
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        _showAppNotInstalledSnackbar(context, 'Bolt');
+                      }
+                    },
+                  ),
+                  SizedBox(width: 24),
+                  _buildAppIcon(
+                    name: 'Grab',
+                    color: const Color(0xFF00B14F),
+                    onTap: () async {
+                      final url = Uri.parse('grab://open');
+                      try {
+                        await launchUrl(
+                          url,
+                          mode: LaunchMode.externalApplication,
+                        );
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        _showAppNotInstalledSnackbar(context, 'Grab');
+                      }
+                    },
+                  ),
+                ],
+              ),
+              SizedBox(height: 24),
+            ],
+            if (widget.fieldLabel != null) ...[
+              Text(
+                widget.fieldLabel!,
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: (Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF64748B)),
+                ),
+              ),
+              SizedBox(height: 8),
+            ],
+            TextField(
+              controller: _controller,
+              keyboardType: widget.keyboardType,
+              inputFormatters: widget.inputFormatters,
+              autofocus: true,
+              style: GoogleFonts.poppins(fontSize: 14),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: Theme.of(context).cardColor,
+                hintText: widget.placeholder ?? 'Enter ${widget.label}',
+                hintStyle: GoogleFonts.poppins(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF64748B)
+                      : const Color(0xFF94A3B8),
+                ),
+                suffixText: widget.suffixText,
+                suffixStyle: GoogleFonts.poppins(
+                  color: (Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF64748B)),
+                  fontWeight: FontWeight.w500,
+                ),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _controller,
+                  builder: (context, value, child) {
+                    if (value.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      icon: Icon(Icons.clear, color: Colors.grey, size: 20),
+                      onPressed: () {
+                        _controller.clear();
+                      },
+                    );
+                  },
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 16,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: AppColors.primary),
+                ),
+              ),
+            ),
+            SizedBox(height: 12),
+            if (widget.fieldLabel != null ||
+                widget.description !=
+                    null) // Only show paste for tracking url or similar
+              GestureDetector(
+                onTap: () async {
+                  final data = await Clipboard.getData('text/plain');
+                  if (data?.text != null) {
+                    _controller.text = data!.text!;
+                  }
+                },
+                child: Row(
+                  children: [
+                    Icon(
+                      PhosphorIconsRegular.clipboard,
+                      color: Color(0xFFE11D48),
+                      size: 20,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Paste from Clipboard',
+                      style: GoogleFonts.poppins(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: const Color(0xFFE11D48),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 24),
+            PrimaryGradientButton(
+              onPressed: () {
+                Navigator.pop(context, _controller.text);
+              },
+              text: 'Save',
+              height: 56,
+              borderRadius: 16,
+            ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IncomingFloatingNotificationData {
+  final String senderName;
+  final String? senderAvatar;
+  final String messageText;
+  final VoidCallback onTap;
+  final VoidCallback onDismiss;
+
+  _IncomingFloatingNotificationData({
+    required this.senderName,
+    this.senderAvatar,
+    required this.messageText,
+    required this.onTap,
+    required this.onDismiss,
+  });
+}
+
+class _FloatingMessengerNotificationBanner extends StatefulWidget {
+  final _IncomingFloatingNotificationData data;
+
+  const _FloatingMessengerNotificationBanner({
+    super.key,
+    required this.data,
+  });
+
+  @override
+  State<_FloatingMessengerNotificationBanner> createState() =>
+      _FloatingMessengerNotificationBannerState();
+}
+
+class _FloatingMessengerNotificationBannerState
+    extends State<_FloatingMessengerNotificationBanner>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _animController;
+  late Animation<Offset> _slideAnimation;
+  late Animation<double> _fadeAnimation;
+  Timer? _autoDismissTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _animController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+      reverseDuration: const Duration(milliseconds: 250),
+    );
+
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, -1.2),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(
+        parent: _animController,
+        curve: Curves.easeOutBack,
+        reverseCurve: Curves.easeInCubic,
+      ),
+    );
+
+    _fadeAnimation = CurvedAnimation(
+      parent: _animController,
+      curve: Curves.easeOut,
+      reverseCurve: Curves.easeIn,
+    );
+
+    HapticFeedback.mediumImpact();
+    _animController.forward();
+
+    _autoDismissTimer = Timer(const Duration(seconds: 5), () {
+      _dismiss();
+    });
+  }
+
+  void _dismiss() {
+    if (!mounted) return;
+    _autoDismissTimer?.cancel();
+    _animController.reverse().then((_) {
+      if (mounted) {
+        widget.data.onDismiss();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoDismissTimer?.cancel();
+    _animController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final textPrimary = isDark ? Colors.white : const Color(0xFF1E293B);
+    final textSecondary = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+    final borderColor = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+
+    return SlideTransition(
+      position: _slideAnimation,
+      child: FadeTransition(
+        opacity: _fadeAnimation,
+        child: GestureDetector(
+          onVerticalDragEnd: (details) {
+            if ((details.primaryVelocity ?? 0) < -80) {
+              _dismiss();
+            }
+          },
+          onTap: () {
+            _autoDismissTimer?.cancel();
+            widget.data.onTap();
+          },
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: borderColor, width: 1.2),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+                BoxShadow(
+                  color: AppColors.primary.withValues(alpha: 0.10),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                // Messenger-style Avatar with Chat Bubble badge
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    CircleAvatar(
+                      radius: 20,
+                      backgroundColor: AppColors.primary.withValues(alpha: 0.12),
+                      backgroundImage: (widget.data.senderAvatar != null &&
+                              widget.data.senderAvatar!.isNotEmpty)
+                          ? CachedNetworkImageProvider(widget.data.senderAvatar!)
+                          : null,
+                      child: (widget.data.senderAvatar == null ||
+                              widget.data.senderAvatar!.isEmpty)
+                          ? Text(
+                              widget.data.senderName.isNotEmpty
+                                  ? widget.data.senderName[0].toUpperCase()
+                                  : 'C',
+                              style: GoogleFonts.poppins(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.primary,
+                              ),
+                            )
+                          : null,
+                    ),
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          gradient: AppColors.primaryGradient,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: cardBg, width: 2),
+                        ),
+                        child: const Icon(
+                          PhosphorIconsFill.chatCircleDots,
+                          size: 10,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 12),
+                // Sender name & message preview
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              widget.data.senderName,
+                              style: GoogleFonts.poppins(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: textPrimary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: AppColors.primary.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              'now',
+                              style: GoogleFonts.poppins(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.data.messageText,
+                        style: GoogleFonts.poppins(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: textSecondary,
+                          height: 1.3,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                // Reply Action Pill
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    gradient: AppColors.primaryGradient,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Reply',
+                        style: GoogleFonts.poppins(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      const Icon(
+                        PhosphorIconsBold.arrowRight,
+                        size: 11,
+                        color: Colors.white,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+class _ShakeWidget extends StatefulWidget {
+  final Widget child;
+  const _ShakeWidget({super.key, required this.child});
+
+  @override
+  State<_ShakeWidget> createState() => _ShakeWidgetState();
+}
+
+class _ShakeWidgetState extends State<_ShakeWidget>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+    );
+  }
+
+  void shake() {
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final t = _controller.value;
+        final dx = math.sin(t * math.pi * 6) * 8 * (1 - t);
+        return Transform.translate(offset: Offset(dx, 0), child: child);
+      },
+      child: widget.child,
+    );
+  }
+}
+
+class _OrderAcceptCountdownTimer extends StatefulWidget {
+  final DateTime createdAt;
+  final int acceptWindowMinutes;
+  final int warnAfterMinutes;
+
+  const _OrderAcceptCountdownTimer({
+    required this.createdAt,
+    this.acceptWindowMinutes = 10,
+    this.warnAfterMinutes = 5,
+  });
+
+  @override
+  State<_OrderAcceptCountdownTimer> createState() =>
+      _OrderAcceptCountdownTimerState();
+}
+
+class _OrderAcceptCountdownTimerState
+    extends State<_OrderAcceptCountdownTimer> {
+  Timer? _timer;
+  late Duration _remaining;
+
+  Duration get _acceptWindow =>
+      Duration(minutes: widget.acceptWindowMinutes > 0 ? widget.acceptWindowMinutes : 10);
+
+  int get _urgentRemainingSeconds {
+    final cancelMins = widget.acceptWindowMinutes > 0 ? widget.acceptWindowMinutes : 10;
+    final warnMins = widget.warnAfterMinutes > 0 ? widget.warnAfterMinutes : 5;
+    final leftAtWarn = cancelMins - warnMins;
+    final minsThreshold = leftAtWarn > 0 ? leftAtWarn : 2;
+    return minsThreshold * 60;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _remaining = _computeRemaining();
+    _startTickerIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant _OrderAcceptCountdownTimer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.createdAt != widget.createdAt ||
+        oldWidget.acceptWindowMinutes != widget.acceptWindowMinutes ||
+        oldWidget.warnAfterMinutes != widget.warnAfterMinutes) {
+      _remaining = _computeRemaining();
+      _startTickerIfNeeded();
+    }
+  }
+
+  void _startTickerIfNeeded() {
+    _timer?.cancel();
+    if (_remaining == Duration.zero) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final next = _computeRemaining();
+      if (next != _remaining) {
+        setState(() => _remaining = next);
+      }
+      if (next == Duration.zero) {
+        _timer?.cancel();
+      }
+    });
+  }
+
+  Duration _computeRemaining() {
+    final elapsed = DateTime.now().difference(widget.createdAt);
+    final left = _acceptWindow - elapsed;
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mins = _remaining.inMinutes.toString().padLeft(2, '0');
+    final secs = (_remaining.inSeconds % 60).toString().padLeft(2, '0');
+    final isUrgent = _remaining.inSeconds <= _urgentRemainingSeconds;
+    final color = isUrgent ? const Color(0xFFEF4444) : const Color(0xFFF59E0B);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(PhosphorIconsFill.timer, size: 12, color: color),
+        const SizedBox(width: 4),
+        Text(
+          _remaining == Duration.zero ? '00:00' : '$mins:$secs',
+          style: GoogleFonts.poppins(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+}

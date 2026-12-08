@@ -12,6 +12,8 @@ import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_switch.dart';
 import 'package:my_shop/core/presentation/widgets/app_dialog.dart';
+import 'package:vibration/vibration.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 import 'edit_shop_profile_page.dart';
 import 'operating_hours_page.dart';
 import 'app_permissions_page.dart';
@@ -36,7 +38,6 @@ import '../widgets/language_selector_sheet.dart';
 import '../widgets/theme_selector_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:in_app_review/in_app_review.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -52,6 +53,7 @@ class ProfilePageState extends State<ProfilePage>
   UserInfo? _userInfo;
   bool _deliveryEnabled = false;
   bool _isTogglingDelivery = false;
+  bool _isTestingSound = false;
   List<Shop> _userShops = [];
   ShopProfileModel? _shopProfile;
 
@@ -73,7 +75,6 @@ class ProfilePageState extends State<ProfilePage>
   }
 
   Future<void> _loadUserInfo() async {
-    final prefs = await SharedPreferences.getInstance();
     final results = await Future.wait([
       StorageService.instance.getUserInfo(),
       _profileService.getShopProfile(),
@@ -213,6 +214,125 @@ class ProfilePageState extends State<ProfilePage>
       context: context,
       child: const ThemeSelectorSheet(),
     );
+  }
+
+  Future<void> _testAlertSound() async {
+    if (_isTestingSound) return;
+    _isTestingSound = true;
+
+    final t = AppLocalizations.of(context);
+    final statusText = ValueNotifier<String>('Starting audio...');
+    var dialogClosed = false;
+    Future<void>? stopFuture;
+
+    Future<void> stopTestSound() {
+      dialogClosed = true;
+      return stopFuture ??= () async {
+        try {
+          await Vibration.cancel();
+        } catch (_) {}
+        await OrderAlertSoundManager.instance.stopAlertAsync();
+      }();
+    }
+
+    final dialogFuture = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            const Text('🔔', style: TextStyle(fontSize: 28)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                t?.translate('testing_sound_title') ?? 'Testing Sound...',
+                style: GoogleFonts.poppins(fontWeight: FontWeight.w700, fontSize: 18),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t?.translate('testing_sound_desc') ??
+                  'This is what it sounds like when a new order arrives. Make sure your volume is up!',
+              style: GoogleFonts.poppins(fontSize: 14, height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<String>(
+              valueListenable: statusText,
+              builder: (_, val, __) => Text(
+                val,
+                style: GoogleFonts.poppins(
+                  fontSize: 11.5,
+                  color: AppColors.primary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              stopTestSound();
+              Navigator.pop(dialogContext);
+            },
+            child: Text(
+              t?.translate('stop') ?? 'Stop',
+              style: GoogleFonts.poppins(fontWeight: FontWeight.w600, color: AppColors.primary),
+            ),
+          ),
+        ],
+      ),
+    ).whenComplete(stopTestSound);
+
+    try {
+      try {
+        final audioInfo = await OrderAlertSoundManager.instance.playTestAlert();
+        if (dialogClosed || audioInfo['cancelled'] == true) {
+          await OrderAlertSoundManager.instance.stopAlertAsync();
+          await dialogFuture;
+          return;
+        }
+        final alarmVol = audioInfo['alarmVol'];
+        final alarmMax = audioInfo['alarmMax'];
+        final useMediaFallback = audioInfo['useMediaFallback'] == true;
+        final volInfo = (alarmVol != null && alarmMax != null)
+            ? (useMediaFallback ? 'Media fallback' : 'Alarm $alarmVol/$alarmMax')
+            : 'Audio active';
+        statusText.value = '🔊 Playing ($volInfo)';
+      } catch (e) {
+        debugPrint('[TestAlertSound] Audio play error: $e');
+        if (!dialogClosed) {
+          statusText.value = '⚠️ Audio error: $e';
+        }
+        if (mounted && !dialogClosed) {
+          AppDialog.showToast(
+            context,
+            'Could not play sound: $e',
+            isError: true,
+          );
+        }
+      }
+
+      try {
+        if (!dialogClosed && (await Vibration.hasVibrator()) == true) {
+          Vibration.vibrate(pattern: [500, 1000, 500, 1000], repeat: 1);
+        }
+      } catch (e) {
+        debugPrint('[TestAlertSound] Vibration error: $e');
+      }
+
+      await dialogFuture;
+    } finally {
+      await stopTestSound();
+      statusText.dispose();
+      _isTestingSound = false;
+    }
   }
 
   @override
@@ -597,6 +717,11 @@ class ProfilePageState extends State<ProfilePage>
             context,
             CupertinoPageRoute(builder: (_) => const RiderManagementPage()),
           ),
+        ),
+        _buildMenuOption(
+          icon: PhosphorIconsRegular.bellRinging,
+          title: t?.translate('test_alert_sound') ?? 'Test Alert Sound',
+          onTap: _testAlertSound,
         ),
       ],
     );

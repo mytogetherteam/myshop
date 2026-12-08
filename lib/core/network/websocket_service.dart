@@ -275,6 +275,7 @@ class WebSocketService {
               type == 'ORDER_STATUS' ||
               type == 'ORDER_CANCELED' ||
               type == 'ORDER_CANCELLED' ||
+              type == 'ORDER_ACKNOWLEDGED' ||
               type == 'PAYMENT_REMINDER') {
             final String orderId = raw['orderId']?.toString() ?? 'unknown';
             final String status =

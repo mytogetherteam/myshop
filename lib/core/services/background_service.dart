@@ -8,17 +8,20 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
+import 'package:my_shop/core/data/services/storage_service.dart';
 
 // ─── Channel IDs (must match NotificationService) ───────────────────────────
-const String _kOrderChannelId = 'shop_order_alerts_channel_v10';
+const String _kOrderChannelId = 'shop_order_alerts_channel_v11';
 const String _kFgChannelId    = 'shop_foreground_service';
 const int    _kOrderNotiId    = 99999;
 const int    _kFgNotiId       = 888;
 
 // ─── Keys stored in SharedPreferences ────────────────────────────────────────
-const String _kPrefToken    = 'auth_token';    // adjust if your key differs
-const String _kPrefBaseUrl  = 'base_url';      // optional: set at login time
-const String _kPrefAlerted  = 'bg_alerted_orders'; // JSON list of alerted IDs
+const String _kPrefToken      = 'auth_token';    // adjust if your key differs
+const String _kPrefBaseUrl    = 'base_url';      // optional: set at login time
+const String _kBgViewingKey   = 'bg_viewing_order_id';
+const String _kBgFgKey        = 'bg_app_in_foreground';
+const String _kBgHeartbeatKey = 'bg_fg_heartbeat_ms';
 
 // ─── Default API base — override via SharedPreferences['base_url'] ───────────
 const String _kDefaultBase = 'https://api.mytogether.org';
@@ -55,6 +58,7 @@ Future<void> initializeBackgroundService() async {
         playSound: true,
         enableVibration: true,
         vibrationPattern: Int64List.fromList([0, 1000, 1000]),
+        audioAttributesUsage: AudioAttributesUsage.alarm,
       ));
 
   // Call channel
@@ -130,11 +134,16 @@ void onStart(ServiceInstance service) async {
 Future<void> _pollPendingOrders(FlutterLocalNotificationsPlugin plugin, ServiceInstance service) async {
   try {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString(_kPrefToken);
+    // Background isolate caches prefs in memory; reload so token/shop/ack updates from main isolate are visible.
+    await prefs.reload();
+    String? token = prefs.getString(_kPrefToken);
+    if (token == null || token.isEmpty) {
+      token = await StorageService.instance.getToken();
+    }
     if (token == null || token.isEmpty) return; // not logged in
 
     final base = prefs.getString(_kPrefBaseUrl) ?? _kDefaultBase;
-    final shopId = prefs.getInt('bg_shop_id');
+    final shopId = prefs.getInt('bg_shop_id') ?? prefs.getInt('selected_shop_id');
     final shopIdStr = shopId?.toString() ?? '';
     
     // First, verify if the shop is still open/online
@@ -167,32 +176,41 @@ Future<void> _pollPendingOrders(FlutterLocalNotificationsPlugin plugin, ServiceI
 
     if (res.statusCode != 200) return;
 
-    final body    = jsonDecode(res.body);
-    // Support both { data: [...] } and plain list
-    final List<dynamic> orders =
-        body is List ? body : (body['data'] ?? body['content'] ?? []);
+    final body = jsonDecode(res.body);
+    // Support List, { data: [...] }, { data: { orders: [...] } }, and { content: [...] }
+    final dynamic rawData = body is List
+        ? body
+        : (body is Map
+            ? (body['data'] is List
+                ? body['data']
+                : (body['data'] is Map && body['data']['orders'] is List
+                    ? body['data']['orders']
+                    : (body['content'] ?? const [])))
+            : const []);
+    final List<dynamic> orders = rawData is List ? rawData : const [];
 
     if (orders.isEmpty) return;
 
-    // Load already-alerted IDs to avoid duplicate rings
-    final alertedRaw = prefs.getString(_kPrefAlerted) ?? '[]';
-    final List<String> alerted =
-        List<String>.from(jsonDecode(alertedRaw));
+    // Reload right before checking foreground & active viewing state so
+    // background notifications never double-ring while the foreground app is already open.
+    await prefs.reload();
+    final isForeground = prefs.getBool(_kBgFgKey) ?? false;
+    final fgHeartbeatMs = prefs.getInt(_kBgHeartbeatKey) ?? 0;
+    final fgFresh = isForeground &&
+        (DateTime.now().millisecondsSinceEpoch - fgHeartbeatMs) < 45000;
+    if (fgFresh) return;
+
+    final viewingOrderId = prefs.getString(_kBgViewingKey)?.trim();
 
     for (final order in orders) {
       final String id = order['id']?.toString() ?? '';
-      if (id.isEmpty || alerted.contains(id)) continue;
+      if (id.isEmpty) continue;
+      if (viewingOrderId != null && viewingOrderId == id) continue;
 
-      // New unacknowledged order found — ring the alert!
+      // Still PENDING and not currently being inspected — keep ringing the alert!
       await _showOrderAlert(plugin, id, order);
-      alerted.add(id);
+      break; // Single shared noti ID 99999: ring once per poll cycle for oldest pending order
     }
-
-    // Persist (keep last 50 to prevent unbounded growth)
-    final trimmed = alerted.length > 50
-        ? alerted.sublist(alerted.length - 50)
-        : alerted;
-    await prefs.setString(_kPrefAlerted, jsonEncode(trimmed));
   } catch (_) {
     // Silently ignore — network may be unavailable
   }
@@ -204,10 +222,22 @@ Future<void> _showOrderAlert(
   String orderId,
   Map<String, dynamic> order,
 ) async {
-  final shopName  = order['shopName']  ?? order['shop_name']  ?? 'New Order';
-  final totalStr  = order['totalPrice']?.toString() ??
-                    order['total_price']?.toString() ?? '';
-  final body      = totalStr.isNotEmpty ? 'Total: $totalStr' : 'Tap to view';
+  final shopMap = order['shop'] is Map ? order['shop'] as Map : null;
+  final shopName = (shopMap?['nameEn'] ??
+          shopMap?['nameMm'] ??
+          order['shopName'] ??
+          order['shop_name'] ??
+          'New Order')
+      .toString();
+  final orderRef = (order['lastOrderNo'] ?? '').toString().trim();
+  final rawTotal =
+      order['totalAmount'] ?? order['totalPrice'] ?? order['total_price'];
+  final totalNum = num.tryParse(rawTotal?.toString() ?? '');
+  final totalStr = totalNum != null
+      ? '฿${totalNum.toStringAsFixed(0)}'
+      : (rawTotal?.toString() ?? '');
+  final title = orderRef.isNotEmpty ? '🔔 New Order #$orderRef' : '🔔 $shopName';
+  final body = totalStr.isNotEmpty ? '$shopName • $totalStr' : 'Tap to view';
 
   final details = AndroidNotificationDetails(
     _kOrderChannelId,
@@ -222,12 +252,13 @@ Future<void> _showOrderAlert(
     additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT = loops sound
     fullScreenIntent: true,
     category: AndroidNotificationCategory.call,
-    onlyAlertOnce: true,
+    onlyAlertOnce: false,
+    audioAttributesUsage: AudioAttributesUsage.alarm,
   );
 
   await plugin.show(
     _kOrderNotiId,
-    '🔔 $shopName',
+    title,
     body,
     NotificationDetails(android: details),
     payload: orderId,

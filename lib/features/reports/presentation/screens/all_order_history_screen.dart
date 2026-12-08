@@ -20,7 +20,9 @@ class _OrderDayGroup {
 }
 
 class AllOrderHistoryScreen extends StatefulWidget {
-  const AllOrderHistoryScreen({super.key});
+  final DateTime? initialMonth;
+
+  const AllOrderHistoryScreen({super.key, this.initialMonth});
 
   @override
   State<AllOrderHistoryScreen> createState() => _AllOrderHistoryScreenState();
@@ -40,6 +42,16 @@ class _AllOrderHistoryScreenState extends State<AllOrderHistoryScreen> {
   void initState() {
     super.initState();
     _generateFilters();
+    if (widget.initialMonth != null) {
+      final idx = _filterDates.indexWhere(
+        (d) =>
+            d.year == widget.initialMonth!.year &&
+            d.month == widget.initialMonth!.month,
+      );
+      if (idx >= 0) {
+        _selectedFilterIndex = idx;
+      }
+    }
     _loadInitialData();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -296,8 +308,10 @@ class _AllOrderHistoryScreenState extends State<AllOrderHistoryScreen> {
                                   orderIndex,
                                 ) {
                                   final order = dayData.orders[orderIndex];
+                                  final upperStatus = order.status.toUpperCase();
                                   final isCancelled =
-                                      order.status.toUpperCase() == 'CANCELLED';
+                                      upperStatus == 'CANCELED' ||
+                                      upperStatus == 'CANCELLED';
                                   return Column(
                                     children: [
                                       OrderHistoryItem(

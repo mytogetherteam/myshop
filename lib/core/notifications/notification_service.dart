@@ -21,6 +21,7 @@ import 'package:my_shop/features/orders/data/services/order_service.dart';
 import 'package:my_shop/features/main_navigation/presentation/screens/main_navigation_screen.dart';
 import 'package:my_shop/features/orders/presentation/screens/order_detail_screen.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 import 'package:my_shop/features/chat/data/services/chat_unread_controller.dart';
 import 'package:my_shop/core/network/websocket_service.dart';
 import 'package:my_shop/features/announcements/data/models/announcement_model.dart';
@@ -53,30 +54,22 @@ class NotificationService {
   static const String _deviceTokensPath = '/api/admin/device-tokens';
 
   bool _isInitialized = false;
+  bool _isBgInitialized = false;
   String? _registeredToken;
   String? _registeredVoipToken;
 
   static final StreamController<String> orderAcknowledgedStream = StreamController<String>.broadcast();
   static final StreamController<String> shopAutoPausedStream = StreamController<String>.broadcast();
 
-  Future<void> initialize() async {
-    if (_isInitialized || kIsWeb) return;
-
-    if (!kIsWeb && Platform.isAndroid) {
-      try {
-        bool isGranted = await Permission.ignoreBatteryOptimizations.isGranted;
-        if (!isGranted) {
-          await Permission.ignoreBatteryOptimizations.request();
-        }
-      } catch (e) {
-        debugPrint('Failed to request battery optimization ignore: $e');
-      }
-    }
-
-    // Initialize local notifications
+  /// Lightweight headless setup for the FCM background isolate: initializes
+  /// local notifications & Android channels without UI permission requests or
+  /// FCM token network calls.
+  Future<void> initializeForBackground() async {
+    if (_isInitialized || _isBgInitialized || kIsWeb) return;
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('@drawable/ic_notification');
-    const DarwinInitializationSettings initializationSettingsIOS = DarwinInitializationSettings();
+    const DarwinInitializationSettings initializationSettingsIOS =
+        DarwinInitializationSettings();
     const InitializationSettings initializationSettings = InitializationSettings(
       android: initializationSettingsAndroid,
       iOS: initializationSettingsIOS,
@@ -87,10 +80,14 @@ class NotificationService {
         _handleLocalNotificationPayload(details.payload);
       },
     );
+    await _createNotificationChannels();
+    _isBgInitialized = true;
+  }
 
+  Future<void> _createNotificationChannels() async {
     // Create high importance channel for Android (New Orders)
     final AndroidNotificationChannel orderChannel = AndroidNotificationChannel(
-      'shop_order_alerts_channel_v10',
+      'shop_order_alerts_channel_v11',
       'Shop Important Notifications',
       description: 'This channel is used for shop orders and alerts.',
       importance: Importance.max,
@@ -98,7 +95,7 @@ class NotificationService {
       playSound: true,
       enableVibration: true,
       vibrationPattern: Int64List.fromList(<int>[0, 1000, 1000]),
-      audioAttributesUsage: AudioAttributesUsage.notification,
+      audioAttributesUsage: AudioAttributesUsage.alarm,
     );
     await _localNotifications
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
@@ -130,6 +127,38 @@ class NotificationService {
     await _localNotifications
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
         ?.createNotificationChannel(callChannel);
+  }
+
+  Future<void> initialize() async {
+    if (_isInitialized || kIsWeb) return;
+
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        bool isGranted = await Permission.ignoreBatteryOptimizations.isGranted;
+        if (!isGranted) {
+          await Permission.ignoreBatteryOptimizations.request();
+        }
+      } catch (e) {
+        debugPrint('Failed to request battery optimization ignore: $e');
+      }
+    }
+
+    // Initialize local notifications
+    const AndroidInitializationSettings initializationSettingsAndroid =
+        AndroidInitializationSettings('@drawable/ic_notification');
+    const DarwinInitializationSettings initializationSettingsIOS = DarwinInitializationSettings();
+    const InitializationSettings initializationSettings = InitializationSettings(
+      android: initializationSettingsAndroid,
+      iOS: initializationSettingsIOS,
+    );
+    await _localNotifications.initialize(
+      initializationSettings,
+      onDidReceiveNotificationResponse: (details) {
+        _handleLocalNotificationPayload(details.payload);
+      },
+    );
+
+    await _createNotificationChannels();
 
     // Handle foreground messages
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
@@ -151,15 +180,29 @@ class NotificationService {
         return;
       }
 
-      final bool isNewOrder = type == 'NEW_ORDER' || subType == 'PENDING_ORDER';
+      final bool isNewOrder =
+          type == 'NEW_ORDER' ||
+          subType == 'PENDING_ORDER' ||
+          subType == 'NEW_ORDER';
 
       if (isNewOrder) {
         NotificationRepository().incrementCount();
-        // Only skip the local system banner if WebSocket is connected and will
-        // handle the alert via NewOrderDialog. If WS is down (e.g. bad network,
-        // battery kill), fall through and show the loud local notification so
-        // the shop NEVER misses a new order ring regardless of WS state.
+        final orderId =
+            (message.data['orderId'] ?? message.data['order_id'] ?? '')
+                .toString()
+                .trim();
+        // Option B: Silence alerts on this device while inspecting that order's detail screen.
+        if (orderId.isNotEmpty &&
+            OrderAlertSoundManager.activeViewingOrderId == orderId) {
+          return;
+        }
         if (WebSocketService().isConnected) {
+          // PendingOrderNotifierService 30s reminders are FCM-only: re-ring in foreground
+          // if the merchant dismissed/backed out without accepting or cancelling.
+          cancelNotification(99999);
+          if (!OrderAlertSoundManager.instance.isPlaying) {
+            OrderAlertSoundManager.instance.playNewOrderAlert();
+          }
           return;
         }
         // WebSocket is offline — show the loud local notification as fallback.
@@ -388,7 +431,10 @@ class NotificationService {
   Future<void> showLocalNotification(RemoteMessage message) async {
     final String? type = message.data['type'];
     final String? subType = message.data['subType'];
-    final bool isNewOrder = type == 'NEW_ORDER' || subType == 'PENDING_ORDER';
+    final bool isNewOrder =
+        type == 'NEW_ORDER' ||
+        subType == 'PENDING_ORDER' ||
+        subType == 'NEW_ORDER';
     final bool isLalamoveStep = type == 'LALAMOVE_DELIVERY_STEP';
 
     String title = message.notification?.title ?? message.data['title'] ?? 'New Notification';
@@ -430,7 +476,7 @@ class NotificationService {
 
     // Int32List.fromList([4]) sets FLAG_INSISTENT, which loops the sound until dismissed
     final AndroidNotificationDetails androidPlatformChannelSpecifics = AndroidNotificationDetails(
-      isNewOrder ? 'shop_order_alerts_channel_v10' : 'shop_normal_alerts_channel_v1',
+      isNewOrder ? 'shop_order_alerts_channel_v11' : 'shop_normal_alerts_channel_v1',
       isNewOrder ? 'Shop Important Notifications' : 'Shop Normal Notifications',
       channelDescription: isNewOrder ? 'This channel is used for shop orders and alerts.' : 'This channel is used for normal shop updates.',
       importance: Importance.max,
@@ -443,7 +489,7 @@ class NotificationService {
       category: isNewOrder ? AndroidNotificationCategory.call : AndroidNotificationCategory.status,
       enableVibration: true,
       vibrationPattern: isNewOrder ? Int64List.fromList(<int>[0, 1000, 1000]) : null,
-      audioAttributesUsage: AudioAttributesUsage.notification,
+      audioAttributesUsage: isNewOrder ? AudioAttributesUsage.alarm : AudioAttributesUsage.notification,
     );
     final DarwinNotificationDetails iosPlatformChannelSpecifics = DarwinNotificationDetails(
       sound: isNewOrder ? 'alert.mp3' : 'normal_noti.mp3',
@@ -548,7 +594,10 @@ class NotificationService {
     }
 
     final bool isCancelledOrder = subType == 'CANCELED_ORDER' || type == 'CANCELED_ORDER';
-    final bool isNewOrder = type == 'NEW_ORDER' || subType == 'PENDING_ORDER';
+    final bool isNewOrder =
+        type == 'NEW_ORDER' ||
+        subType == 'PENDING_ORDER' ||
+        subType == 'NEW_ORDER';
     final bool isOrderAction = mainType == 'ORDER' || isNewOrder || isCancelledOrder;
 
     if (isCancelledOrder) {
@@ -559,6 +608,7 @@ class NotificationService {
     }
 
     if (isOrderAction) {
+      OrderAlertSoundManager.instance.stopAlert();
       if (isNewOrder) {
         cancelNotification(99999);
       }
@@ -627,21 +677,34 @@ class NotificationService {
   }
 
   void _processOrderNotification(String orderIdStr) async {
+    OrderAlertSoundManager.setActiveViewingOrderId(orderIdStr);
+    OrderAlertSoundManager.instance.stopAlert();
+    cancelNotification(99999);
+    justClickedNotification = true;
+    Future.delayed(const Duration(seconds: 4), () {
+      justClickedNotification = false;
+    });
+
+    // Switch back to the main Orders tab immediately so slow/failed detail fetches never strand the user.
+    App.navigatorKey.currentState?.popUntil((route) => route.isFirst);
+    OrdersTabNavigation.returnToOrdersTab?.call('NEW');
+
     final context = App.navigatorKey.currentContext;
-    if (context == null) return;
-    
+    if (context == null) {
+      OrderAlertSoundManager.setActiveViewingOrderId(null);
+      return;
+    }
+
     try {
       final orderData = await OrderService().getOrderDetail(orderIdStr);
       if (orderData != null) {
-        // Navigate to the main navigation screen and switch to the 'NEW' orders tab
-        App.navigatorKey.currentState?.popUntil((route) => route.isFirst);
-        OrdersTabNavigation.returnToOrdersTab?.call('NEW');
-
-        // Acknowledge immediately since the user tapped the notification
-        OrderService().acknowledgeOrder(orderIdStr);
-
+        final navContext = App.navigatorKey.currentContext;
+        if (navContext == null) {
+          OrderAlertSoundManager.setActiveViewingOrderId(null);
+          return;
+        }
         Navigator.push(
-          App.navigatorKey.currentContext ?? context,
+          navContext,
           PageRouteBuilder(
             settings: RouteSettings(name: 'order_detail_$orderIdStr'),
             pageBuilder: (context, animation, secondaryAnimation) =>
@@ -655,8 +718,11 @@ class NotificationService {
             },
           ),
         );
+      } else {
+        OrderAlertSoundManager.setActiveViewingOrderId(null);
       }
     } catch (e) {
+      OrderAlertSoundManager.setActiveViewingOrderId(null);
       debugPrint('Failed to load order from notification: $e');
     }
   }

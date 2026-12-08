@@ -22,8 +22,9 @@ import 'app.dart';
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
-  // Initialize NotificationService to create channels
-  await NotificationService().initialize();
+  // Lightweight background setup: initialize local notifications & channels only
+  // without UI permission prompts or FCM re-registration HTTP calls.
+  await NotificationService().initializeForBackground();
   
   final String? type = message.data['type'];
   if (type == 'ORDER_ACKNOWLEDGED') {

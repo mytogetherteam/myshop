@@ -8,6 +8,7 @@ import 'package:my_shop/core/network/api_client.dart';
 import '../widgets/store_pause_sheet.dart';
 
 import 'package:my_shop/features/orders/data/models/order_model.dart';
+import 'package:my_shop/features/orders/data/services/lalamove_webview_cache.dart';
 import 'package:my_shop/features/orders/data/services/order_service.dart';
 import 'package:my_shop/features/orders/presentation/widgets/order_card.dart';
 import 'dart:async';
@@ -878,6 +879,27 @@ class _OrderListTabViewState extends State<OrderListTabView>
       _isLoadingMore = false;
       _hasError = false;
     });
+    _prewarmActiveLalamoveOrders();
+  }
+
+  void _prewarmActiveLalamoveOrders() {
+    int warmed = 0;
+    for (final o in _orders) {
+      final upper = o.status.toUpperCase();
+      if (upper == 'DELIVERED' || upper == 'CANCELED') {
+        LalamoveWebViewCache.instance.evict(o.id);
+        continue;
+      }
+      if (warmed >= 2) continue;
+      if (o.isPickupFulfillment || !o.isDeliveryFulfillment) continue;
+      if (!o.isVerified && !o.isLalamoveDelivery) continue;
+      if (upper != 'READY_FOR_PICKUP' && upper != 'ON_THE_WAY') continue;
+      final url = o.trackingUrl;
+      if (LalamoveWebViewCache.isLalamoveShareUrl(url)) {
+        LalamoveWebViewCache.instance.prewarm(orderId: o.id, trackingUrl: url!);
+        warmed++;
+      }
+    }
   }
 
   @override

@@ -12,7 +12,14 @@ import '../../data/models/report_model.dart';
 import '../../data/services/report_service.dart';
 
 class TopSellingItemsScreen extends StatefulWidget {
-  const TopSellingItemsScreen({super.key});
+  final int initialFilterIndex;
+  final DateTimeRange? initialDateRange;
+
+  const TopSellingItemsScreen({
+    super.key,
+    this.initialFilterIndex = 0,
+    this.initialDateRange,
+  });
 
   @override
   State<TopSellingItemsScreen> createState() => _TopSellingItemsScreenState();
@@ -23,14 +30,28 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
   final ReportService _reportService = ReportService();
   List<BestSellerModel> _items = [];
   bool _isLoading = true;
-  int _selectedFilterIndex = 0;
-  final List<String> _filters = ["Today", "Yesterday", "This Week", "Custom"];
-  final List<String> _filterKeys = ["today", "yesterday", "this_week", "custom"];
+  late int _selectedFilterIndex;
+  final List<String> _filters = [
+    "Today",
+    "Yesterday",
+    "This Week",
+    "This Month",
+    "Custom",
+  ];
+  final List<String> _filterKeys = [
+    "today",
+    "yesterday",
+    "this_week",
+    "this_month",
+    "custom",
+  ];
   DateTimeRange? _selectedDateRange;
 
   @override
   void initState() {
     super.initState();
+    _selectedFilterIndex = widget.initialFilterIndex.clamp(0, _filters.length - 1);
+    _selectedDateRange = widget.initialDateRange;
     _loadInitialData();
   }
 
@@ -57,7 +78,10 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
         start = DateTime(end.year, end.month, end.day)
             .subtract(const Duration(days: 6));
         break;
-      case 3: // Custom
+      case 3: // This Month
+        start = DateTime(end.year, end.month, 1);
+        break;
+      case 4: // Custom
         if (_selectedDateRange != null) {
           start = _selectedDateRange!.start;
           end = _selectedDateRange!.end;
@@ -153,7 +177,7 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
                             style: GoogleFonts.poppins(
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
-                              color: const Color(0xFF0F172A),
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
                             ),
                             textAlign: TextAlign.center,
                           ),
@@ -311,12 +335,8 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
                   child: InkWell(
                     onTap: () {
                       setState(() => _selectedFilterIndex = index);
-                      if (index == 3) {
-                        if (_selectedDateRange == null) {
-                          _showCustomDatePicker();
-                        } else {
-                          _loadInitialData();
-                        }
+                      if (index == 4) {
+                        _showCustomDatePicker();
                       } else {
                         _loadInitialData();
                       }
@@ -339,7 +359,9 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
                         ),
                       ),
                       child: Text(
-                        t?.translate(_filterKeys[index]) ?? _filters[index],
+                        (t?.translate(_filterKeys[index]) == _filterKeys[index]
+                            ? _filters[index]
+                            : (t?.translate(_filterKeys[index]) ?? _filters[index])),
                         style: GoogleFonts.poppins(
                           color: isSelected
                               ? Colors.white
@@ -357,7 +379,7 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
             ),
           ),
           Divider(color: Theme.of(context).dividerColor.withValues(alpha: 0.3), height: 32, thickness: 1),
-          if (_selectedFilterIndex == 3 && _selectedDateRange != null)
+          if (_selectedFilterIndex == 4 && _selectedDateRange != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 16, left: 20, right: 20),
               child: Row(
@@ -455,6 +477,7 @@ class _TopSellingItemsScreenState extends State<TopSellingItemsScreen> {
                               rank: index + 1,
                               name: item.name,
                               soldCount: item.soldCount,
+                              revenue: item.revenue,
                               progress:
                                   maxSold > 0 ? item.soldCount / maxSold : 0,
                               // Make progress top three looking if rank is 1-3

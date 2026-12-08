@@ -13,6 +13,7 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:my_shop/features/auth/data/services/auth_service.dart';
 import 'package:my_shop/features/call/presentation/floating_call_banner.dart';
 import 'package:my_shop/features/orders/presentation/widgets/lalamove_delivery_top_banner.dart';
+import 'package:my_shop/core/utils/order_alert_sound_manager.dart';
 
 class App extends StatefulWidget {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -28,18 +29,22 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    OrderAlertSoundManager.setAppInForeground(true);
     LalamoveDeliveryBannerController.instance.start();
   }
 
   @override
   void dispose() {
+    OrderAlertSoundManager.setAppInForeground(false);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    final isForeground = state == AppLifecycleState.resumed;
+    OrderAlertSoundManager.setAppInForeground(isForeground);
+    if (isForeground) {
       LocalizationService.instance.refreshLanguagePolicy();
       // If the app comes to foreground, ensure the background service notification is brought back if swiped away
       AuthService.instance.isLoggedIn.then((isLoggedIn) {

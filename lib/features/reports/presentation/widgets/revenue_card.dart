@@ -9,8 +9,12 @@ class RevenueCard extends StatelessWidget {
   final String trend;
   final String orders;
   final String cancelled;
+  final String? netPayout;
+  final String? avgOrderValue;
+  final bool isTrendNegative;
   final String? title;
   final String? dateRange;
+  final VoidCallback? onTapLedger;
 
   const RevenueCard({
     super.key,
@@ -18,8 +22,12 @@ class RevenueCard extends StatelessWidget {
     required this.trend,
     required this.orders,
     required this.cancelled,
+    this.netPayout,
+    this.avgOrderValue,
+    this.isTrendNegative = false,
     this.title,
     this.dateRange,
+    this.onTapLedger,
   });
 
   @override
@@ -89,28 +97,116 @@ class RevenueCard extends StatelessWidget {
               SizedBox(height: 4),
               Row(
                 children: [
-                   PhosphorIcon(
-                    PhosphorIconsRegular.arrowUp,
+                  PhosphorIcon(
+                    isTrendNegative
+                        ? PhosphorIconsRegular.arrowDown
+                        : PhosphorIconsRegular.arrowUp,
                     size: 14,
                     color: Colors.white,
                   ),
-                  SizedBox(width: 4),
-                  Text(
-                    trend,
-                    style: GoogleFonts.poppins(
-                      color: Colors.white.withValues(alpha: 0.9),
-                      fontSize: 12,
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      trend,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        color: Colors.white.withValues(alpha: 0.92),
+                        fontSize: 12,
+                      ),
                     ),
                   ),
+                  if (onTapLedger != null)
+                    Material(
+                      color: Colors.white.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(20),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: onTapLedger,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                t?.translate('daily_ledger_short') ?? 'Ledger',
+                                style: GoogleFonts.poppins(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(width: 3),
+                              const Icon(
+                                PhosphorIconsBold.caretRight,
+                                size: 11,
+                                color: Colors.white,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
-              SizedBox(height: 32),
-              Row(
-                children: [
-                  _buildStatItem(context, t?.translate('orders') ?? "Orders", orders),
-                  SizedBox(width: 80),
-                  _buildStatItem(context, t?.translate('cancelled') ?? "Cancelled", cancelled),
-                ],
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.22),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _buildStatItem(
+                        context,
+                        t?.translate('orders') ?? 'Orders',
+                        orders,
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 28,
+                      color: Colors.white.withValues(alpha: 0.25),
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: _buildStatItem(
+                          context,
+                          avgOrderValue != null
+                              ? (t?.translate('avg_order_short') ?? 'Avg Order')
+                              : (t?.translate('cancelled') ?? 'Cancelled'),
+                          avgOrderValue ?? cancelled,
+                        ),
+                      ),
+                    ),
+                    if (netPayout != null) ...[
+                      Container(
+                        width: 1,
+                        height: 28,
+                        color: Colors.white.withValues(alpha: 0.25),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _buildStatItem(
+                            context,
+                            t?.translate('net_payout_label') ?? 'Net Payout',
+                            netPayout!,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ],
           ),
@@ -125,19 +221,26 @@ class RevenueCard extends StatelessWidget {
       children: [
         Text(
           label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: GoogleFonts.poppins(
-            color: Colors.white.withValues(alpha: 0.7),
-            fontSize: 12,
+            color: Colors.white.withValues(alpha: 0.78),
+            fontSize: 11,
             fontWeight: FontWeight.w500,
           ),
         ),
-        SizedBox(height: 4),
-        Text(
-          value,
-          style: GoogleFonts.poppins(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
+        const SizedBox(height: 3),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: GoogleFonts.poppins(
+              color: Colors.white,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ],

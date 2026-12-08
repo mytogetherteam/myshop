@@ -80,6 +80,10 @@ class StorageService {
     await _prefs!.remove(_keyUserInfo); // Clean up legacy plaintext storage if exists
     await _prefs!.remove(_keySelectedShopId);
     await _prefs!.remove(_keyLanguage);
+    await _prefs!.remove('bg_shop_id');
+    await _prefs!.remove('bg_alerted_orders');
+    await _prefs!.remove('bg_viewing_order_id');
+    await _prefs!.remove('auth_token');
   }
 
   Future<bool> hasToken() async {
@@ -136,6 +140,7 @@ class StorageService {
   Future<void> removeSelectedShopId() async {
     await _ensureInitialized();
     await _prefs!.remove(_keySelectedShopId);
+    await _prefs!.remove('bg_shop_id');
   }
 
   Future<void> setMenuWarningSeen() async {

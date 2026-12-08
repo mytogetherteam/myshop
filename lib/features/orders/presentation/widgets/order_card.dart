@@ -6,6 +6,7 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import '../../data/models/order_model.dart';
 import '../screens/orders_screen.dart';
 import '../screens/order_detail_screen.dart';
+import '../screens/live_delivery_tracking_screen.dart';
 import 'status_progress_indicator.dart';
 import 'package:my_shop/core/presentation/widgets/animated_ellipsis_text.dart';
 import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
@@ -32,6 +33,72 @@ class OrderCard extends StatelessWidget {
     this.onStatusChanged,
   });
 
+  /// Verified Lalamove delivery orders in active rider stages (finding rider /
+  /// accepted / arrived in READY_FOR_PICKUP through delivering in ON_THE_WAY)
+  /// jump directly to the live Lalamove tracking screen when tapped.
+  /// Unverified shops, Pick-Up orders, own-fleet drivers, and non-active stages
+  /// always open OrderDetailScreen as before.
+  bool get _shouldOpenLiveLalamovePage {
+    if (order.isPickupFulfillment) return false;
+    final upper = order.status.toUpperCase();
+    if (upper != 'READY_FOR_PICKUP' && upper != 'ON_THE_WAY') {
+      return false;
+    }
+    final isInHouseDriver =
+        order.driverId != null && !order.isLalamoveDelivery;
+    if (isInHouseDriver) return false;
+    final hasLalamoveId =
+        order.lalamoveOrderId != null && order.lalamoveOrderId!.trim().isNotEmpty;
+    final hasLalamoveStatus =
+        order.lalamoveStatus != null && order.lalamoveStatus!.trim().isNotEmpty;
+    final hasLalamoveTracking =
+        (order.trackingUrl ?? '').toLowerCase().contains('lalamove');
+    return order.isLalamoveDelivery ||
+        hasLalamoveId ||
+        hasLalamoveStatus ||
+        (order.isVerified && hasLalamoveTracking) ||
+        (order.isVerified && upper == 'READY_FOR_PICKUP');
+  }
+
+  Future<void> _openOrderScreen(BuildContext context) async {
+    final openLiveLalamove = _shouldOpenLiveLalamovePage;
+    final result = await Navigator.push(
+      context,
+      PageRouteBuilder(
+        settings: RouteSettings(
+          name: openLiveLalamove
+              ? 'live_lalamove_${order.id}'
+              : 'order_detail_${order.id}',
+        ),
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            openLiveLalamove
+                ? LiveDeliveryTrackingScreen(order: order)
+                : OrderDetailScreen(order: order),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          const begin = Offset(1.0, 0.0);
+          const end = Offset.zero;
+          const curve = Curves.easeOut;
+          var tween = Tween(begin: begin, end: end).chain(CurveTween(curve: curve));
+          return SlideTransition(position: animation.drive(tween), child: child);
+        },
+        reverseTransitionDuration: Duration.zero,
+      ),
+    );
+    if (context.mounted) {
+      onRefresh?.call();
+      if (result != null && result is String) {
+        onStatusChanged?.call(result);
+      }
+      final state = context.findAncestorStateOfType<OrdersScreenState>();
+      if (state != null) {
+        state.refreshAll();
+        if (result != null && result is String) {
+          state.switchToStatus(result);
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -53,36 +120,7 @@ class OrderCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         child: InkWell(
           borderRadius: BorderRadius.circular(20),
-          onTap: () async {
-            final result = await Navigator.push(
-              context,
-              PageRouteBuilder(
-                settings: RouteSettings(name: 'order_detail_${order.id}'),
-                pageBuilder: (context, animation, secondaryAnimation) => OrderDetailScreen(order: order),
-                transitionsBuilder: (context, animation, secondaryAnimation, child) {
-                  const begin = Offset(1.0, 0.0);
-                  const end = Offset.zero;
-                  const curve = Curves.easeOut;
-                  var tween = Tween(begin: begin, end: end).chain(CurveTween(curve: curve));
-                  return SlideTransition(position: animation.drive(tween), child: child);
-                },
-                reverseTransitionDuration: Duration.zero,
-              ),
-            );
-            if (context.mounted) {
-              onRefresh?.call();
-              if (result != null && result is String) {
-                onStatusChanged?.call(result);
-              }
-              final state = context.findAncestorStateOfType<OrdersScreenState>();
-              if (state != null) {
-                state.refreshAll();
-                if (result != null && result is String) {
-                  state.switchToStatus(result);
-                }
-              }
-            }
-          },
+          onTap: () => _openOrderScreen(context),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -481,34 +519,7 @@ class OrderCard extends StatelessWidget {
       children: [
         Expanded(
           child: PrimaryGradientButton(
-            onPressed: isMainButtonEnabled ? () async {
-              final result = await Navigator.push(
-                context,
-                PageRouteBuilder(
-                  settings: RouteSettings(name: 'order_detail_${order.id}'),
-                  pageBuilder: (context, animation, secondaryAnimation) => OrderDetailScreen(order: order),
-                  transitionsBuilder: (context, animation, secondaryAnimation, child) {
-                    const begin = Offset(1.0, 0.0);
-                    const end = Offset.zero;
-                    const curve = Curves.easeOut;
-                    var tween = Tween(begin: begin, end: end).chain(CurveTween(curve: curve));
-                    return SlideTransition(position: animation.drive(tween), child: child);
-                  },
-                  reverseTransitionDuration: Duration.zero,
-                ),
-              );
-              if (context.mounted) {
-                onRefresh?.call();
-                if (result != null && result is String) {
-                  onStatusChanged?.call(result);
-                }
-                final state = context.findAncestorStateOfType<OrdersScreenState>();
-                state?.refreshAll();
-                if (result != null && result is String) {
-                  state?.switchToStatus(result);
-                }
-              }
-            } : null,
+            onPressed: isMainButtonEnabled ? () => _openOrderScreen(context) : null,
             height: 54,
             borderRadius: 12,
             child: Row(
