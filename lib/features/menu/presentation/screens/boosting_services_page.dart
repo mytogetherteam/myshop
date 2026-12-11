@@ -7,6 +7,7 @@ import 'package:my_shop/core/presentation/widgets/primary_gradient_button.dart';
 import 'package:my_shop/core/utils/app_colors.dart';
 import 'package:my_shop/features/plans/data/models/subscription_model.dart';
 import 'package:my_shop/features/plans/data/services/subscription_service.dart';
+import 'package:my_shop/features/plans/presentation/screens/plans_page.dart';
 import 'package:my_shop/features/profile/presentation/screens/help_support_page.dart';
 import 'package:my_shop/features/profile/presentation/screens/shop_story_page.dart';
 import 'package:my_shop/features/job_posts/presentation/screens/job_posts_page.dart';
@@ -39,6 +40,7 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
   VisibilityBoost? _boost;
   String? _boostError;
   bool _isLoading = false;
+  bool _startingBoost = false;
 
   @override
   void initState() {
@@ -68,6 +70,37 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
           _boostError = apiErrorText(error);
         });
       }
+    }
+  }
+
+  Future<void> _startBoost() async {
+    if (_startingBoost) return;
+    setState(() => _startingBoost = true);
+    try {
+      final boost = await _boostService.start();
+      if (!mounted) return;
+      setState(() {
+        _boost = boost;
+        _boostError = null;
+        _startingBoost = false;
+      });
+      final until = boost.endsAt;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            until == null
+                ? 'This shop is on the trending list for 24 hours.'
+                : 'This shop is on the trending list until ${formatBoostUntil(until)}.',
+          ),
+        ),
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _startingBoost = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(apiErrorText(error))),
+      );
+      await _loadBoost();
     }
   }
 
@@ -286,8 +319,11 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                   text: 'Subscribe to Unlock',
                   onPressed: () {
                     Navigator.pop(ctx);
-                    Navigator.pop(context); // Back to dashboard to view plans
-                    widget.onOpenPlans?.call();
+                    if (widget.onOpenPlans != null) {
+                      widget.onOpenPlans!();
+                    } else {
+                      _openPlans();
+                    }
                   },
                 ),
                 const SizedBox(height: 10),
@@ -385,34 +421,42 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                   ? 'Could not load the boost status. Pull to try again.'
                   : _boost?.active == true && _boost?.endsAt != null
                       ? 'On until ${formatBoostUntil(_boost!.endsAt!)}'
-                      : 'An admin can put this shop on the trending list for 24 hours',
+                      : 'Put this shop on the trending list for 24 hours',
               quotaText: _boostError != null
                   ? 'Unavailable'
                   : _boost?.active == true
                       ? 'On'
-                      : 'Admin only',
+                      : _quotaLabel('BOOSTING', defaultText: 'Boosting'),
               icon: PhosphorIconsFill.trendUp,
               gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
               badgeText: 'Trending',
-              actionLabel: 'View',
+              actionLabel: _boost?.active == true ? 'View' : 'Boost',
               isDark: isDark,
               onTap: () => _showBoostDetailDialog(
                 title: 'Shop Visibility Boost',
                 description: _boostError != null
                     ? _boostError!
                     : _boost?.active == true && _boost?.endsAt != null
-                        ? 'This shop is above shops that are not boosted until ${formatBoostUntil(_boost!.endsAt!)}. Only an admin can turn a boost on.'
-                        : 'Only an admin can turn this on. It puts this shop above shops that are not boosted, for 24 hours, on the customer trending list.',
-                benefit: 'A shop cannot start its own boost, and a boost does not use a plan credit.',
+                        ? 'This shop is above shops that are not boosted until ${formatBoostUntil(_boost!.endsAt!)}.'
+                        : 'Uses one Boosting credit. For 24 hours this shop sits above shops that are not boosted, on the customer trending list.',
+                benefit: _boost?.active == true
+                    ? 'This boost is already running. Another one can start after it ends.'
+                    : 'An admin can still boost this shop without using a credit. A boost that is already on has to finish before another one starts.',
                 featureKey: 'BOOSTING',
                 icon: PhosphorIconsFill.trendUp,
                 gradientColors: [const Color(0xFF8B5CF6), const Color(0xFFEC4899)],
                 statusLabel: _boostError != null
                     ? 'Could not load'
                     : _boost?.active == true
-                        ? 'Boosted by admin'
-                        : 'Admin only',
-                offerSubscribe: false,
+                        ? 'On'
+                        : null,
+                onDirectAction: _boostError != null || _boost?.active == true || _startingBoost
+                    ? null
+                    : _startBoost,
+                directActionLabel: 'Boost for 24 hours',
+                offerSubscribe: _boost?.active != true &&
+                    (_currentSubscription == null ||
+                        !_currentSubscription!.isActive),
               ),
             ),
             const SizedBox(height: 12),
@@ -437,7 +481,7 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
 
             _buildBoostingCard(
               title: 'Flash Sale',
-              subtitle: 'Visible early, and orderable once it starts',
+              subtitle: 'Hidden until it starts, then customers can order it',
               quotaText: _quotaLabel('FLASH_DEAL', defaultText: 'Flash Sale'),
               icon: PhosphorIconsFill.tag,
               gradientColors: [const Color(0xFFEC4899), const Color(0xFF8B5CF6)],
@@ -556,32 +600,44 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
     );
   }
 
+  Future<void> _openPlans() async {
+    await Navigator.push(
+      context,
+      CupertinoPageRoute(builder: (_) => const PlansPage()),
+    );
+    if (!mounted) return;
+    await _loadSubscription();
+    widget.onRefresh?.call();
+  }
+
   Widget _buildQuotaSummaryCard(bool isDark) {
     final sub = _currentSubscription;
     final planName = sub?.plan?.nameEn ?? 'Free Tier';
     final isActive = sub?.isActive == true;
 
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            AppColors.primary.withValues(alpha: 0.12),
-            const Color(0xFFFB923C).withValues(alpha: 0.08),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: AppColors.primary.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        onTap: _openPlans,
+        child: Ink(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                AppColors.primary.withValues(alpha: 0.12),
+                const Color(0xFFFB923C).withValues(alpha: 0.08),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: AppColors.primary.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
@@ -591,47 +647,71 @@ class _BoostingServicesPageState extends State<BoostingServicesPage> {
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    planName,
-                    style: GoogleFonts.poppins(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                  Expanded(
+                    child: Text(
+                      planName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.poppins(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: isActive
+                          ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                          : Colors.orange.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isActive ? 'Active Plan' : 'No Active Plan',
+                      style: GoogleFonts.poppins(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: isActive ? const Color(0xFF10B981) : Colors.orange,
+                      ),
                     ),
                   ),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isActive
-                      ? const Color(0xFF10B981).withValues(alpha: 0.15)
-                      : Colors.orange.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
+              const SizedBox(height: 10),
+              Text(
+                isActive
+                    ? 'Flash drops, flash sales, and a visibility boost are available on this plan.'
+                    : 'Subscribe to a merchant plan to create flash drops and flash sales, and to boost this shop.',
+                style: GoogleFonts.poppins(
+                  fontSize: 12,
+                  color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
+                  height: 1.45,
                 ),
-                child: Text(
-                  isActive ? 'Active Plan' : 'No Active Plan',
-                  style: GoogleFonts.poppins(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: isActive ? const Color(0xFF10B981) : Colors.orange,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Text(
+                    'See other plans',
+                    style: GoogleFonts.poppins(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 4),
+                  const Icon(
+                    PhosphorIconsBold.caretRight,
+                    size: 14,
+                    color: AppColors.primary,
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            isActive
-                ? 'Flash drops and flash sales are available on this plan. A visibility boost is turned on by an admin.'
-                : 'Subscribe to a merchant plan to create flash drops and flash sales. A visibility boost is turned on by an admin.',
-            style: GoogleFonts.poppins(
-              fontSize: 12,
-              color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
-              height: 1.45,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

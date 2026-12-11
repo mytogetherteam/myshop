@@ -369,7 +369,7 @@ class MenuPageState extends State<MenuPage>
               ),
               const SizedBox(height: 18),
               Text(
-                'Only an admin can boost this shop. A boost raises it on the customer trending list for 24 hours.',
+                'A boost raises this shop on the customer trending list for 24 hours and uses one Boosting credit.',
                 style: GoogleFonts.poppins(
                   fontSize: 13,
                   height: 1.5,
@@ -416,7 +416,7 @@ class MenuPageState extends State<MenuPage>
               const SizedBox(height: 22),
               PrimaryGradientButton(
                 height: 50,
-                text: 'Only an admin can boost',
+                text: 'Close',
                 onPressed: () => Navigator.pop(ctx),
               ),
               const SizedBox(height: 10),
