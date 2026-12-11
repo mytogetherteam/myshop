@@ -74,7 +74,9 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
               ],
             ),
             content: Text(
-              'Could not reach "${config.name}":\n\n${e.toString().replaceAll("Exception: ", "")}\n\n💡 Please check that the printer is powered ON and connected to the same Wi-Fi network.',
+              config.connectionType == PrinterConnectionType.bluetooth
+                  ? 'Could not print to "${config.name}":\n\n${e.toString().replaceAll("Exception: ", "")}\n\n💡 Please check that the Bluetooth printer is powered ON, paired in Android Bluetooth Settings, and within range.'
+                  : 'Could not reach "${config.name}":\n\n${e.toString().replaceAll("Exception: ", "")}\n\n💡 Please check that the printer is powered ON and connected to the same Wi-Fi network.',
               style: GoogleFonts.poppins(fontSize: 13, height: 1.4),
             ),
             actions: [
@@ -482,6 +484,193 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
                       ],
                     ),
                   ] else ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(
+                          Icons.bluetooth_searching_rounded,
+                          size: 18,
+                          color: AppColors.primary,
+                        ),
+                        label: Text(
+                          'Select Paired Bluetooth Printer',
+                          style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          side: const BorderSide(color: AppColors.primary, width: 1.4),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: () async {
+                          try {
+                            final devices =
+                                await _manager.getPairedBluetoothPrinters();
+                            if (!ctx.mounted) return;
+                            if (devices.isEmpty) {
+                              AppDialog.showToast(
+                                ctx,
+                                'No paired Bluetooth devices found. Pair your printer in Android Bluetooth Settings first.',
+                                isError: true,
+                              );
+                              return;
+                            }
+                            final selected =
+                                await showModalBottomSheet<PairedBluetoothDevice>(
+                              context: ctx,
+                              backgroundColor:
+                                  isDark ? const Color(0xFF1E293B) : Colors.white,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(20),
+                                ),
+                              ),
+                              builder: (sheetCtx) => SafeArea(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const SizedBox(height: 12),
+                                    Container(
+                                      width: 36,
+                                      height: 4,
+                                      decoration: BoxDecoration(
+                                        color: Colors.grey.shade400,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        20,
+                                        14,
+                                        20,
+                                        8,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          const Icon(
+                                            Icons.bluetooth_connected_rounded,
+                                            color: AppColors.primary,
+                                            size: 20,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            'Paired Bluetooth Devices',
+                                            style: GoogleFonts.poppins(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const Divider(height: 1),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxHeight: 320,
+                                      ),
+                                      child: ListView.separated(
+                                        shrinkWrap: true,
+                                        itemCount: devices.length,
+                                        separatorBuilder: (_, __) =>
+                                            const Divider(height: 1),
+                                        itemBuilder: (_, idx) {
+                                          final dev = devices[idx];
+                                          return ListTile(
+                                            leading: CircleAvatar(
+                                              backgroundColor: dev.isPrinter
+                                                  ? AppColors.primary
+                                                      .withValues(alpha: 0.14)
+                                                  : Colors.grey
+                                                      .withValues(alpha: 0.14),
+                                              child: Icon(
+                                                dev.isPrinter
+                                                    ? Icons.print_rounded
+                                                    : Icons.bluetooth_rounded,
+                                                size: 18,
+                                                color: dev.isPrinter
+                                                    ? AppColors.primary
+                                                    : Colors.grey.shade600,
+                                              ),
+                                            ),
+                                            title: Text(
+                                              dev.name,
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            subtitle: Text(
+                                              dev.mac,
+                                              style: GoogleFonts.poppins(
+                                                fontSize: 11.5,
+                                                color: Colors.grey.shade500,
+                                              ),
+                                            ),
+                                            trailing: dev.isPrinter
+                                                ? Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: AppColors.primary
+                                                          .withValues(
+                                                        alpha: 0.12,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        8,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      'Printer',
+                                                      style:
+                                                          GoogleFonts.poppins(
+                                                        fontSize: 10.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color:
+                                                            AppColors.primary,
+                                                      ),
+                                                    ),
+                                                  )
+                                                : null,
+                                            onTap: () =>
+                                                Navigator.pop(sheetCtx, dev),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                ),
+                              ),
+                            );
+                            if (selected != null) {
+                              setModalState(() {
+                                btNameController.text = selected.name;
+                                btMacController.text = selected.mac;
+                              });
+                            }
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              AppDialog.showToast(
+                                ctx,
+                                e.toString().replaceAll('Exception: ', ''),
+                                isError: true,
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     TextField(
                       controller: btNameController,
                       style: GoogleFonts.poppins(fontSize: 13),
@@ -493,7 +682,7 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
                           borderRadius: BorderRadius.circular(12),
                           borderSide: const BorderSide(color: AppColors.primary, width: 2),
                         ),
-                        prefixIcon: const Icon(Icons.bluetooth_searching_rounded, color: AppColors.primary),
+                        prefixIcon: const Icon(Icons.bluetooth_rounded, color: AppColors.primary),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -501,7 +690,7 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
                       controller: btMacController,
                       style: GoogleFonts.poppins(fontSize: 13),
                       decoration: InputDecoration(
-                        labelText: 'MAC Address (Optional)',
+                        labelText: 'MAC Address (Auto-filled from paired list)',
                         hintText: '00:11:22:33:44:55',
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                       ),

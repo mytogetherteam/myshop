@@ -529,7 +529,7 @@ class OrderService {
           response.statusCode! < 300) {
         return Map<String, dynamic>.from(response.data as Map);
       }
-      return {'success': false, 'message': 'Failed to dispatch Lalamove'};
+      return {'success': false, 'message': 'Failed to dispatch delivery rider'};
     } on DioException catch (e) {
       if (e.response?.data != null && e.response?.data is Map) {
         return Map<String, dynamic>.from(e.response!.data as Map);

@@ -245,7 +245,7 @@ class OrderCard extends StatelessWidget {
                         const Icon(PhosphorIconsFill.moped, size: 14, color: Color(0xFFFF6A00)),
                         const SizedBox(width: 6),
                         Text(
-                          'Lalamove Rider Scheduled (${order.waitingTimeMinutes > 0 ? order.waitingTimeMinutes : 20}m prep)',
+                          'Delivery Rider Scheduled (${order.waitingTimeMinutes > 0 ? order.waitingTimeMinutes : 20}m prep)',
                           style: GoogleFonts.poppins(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

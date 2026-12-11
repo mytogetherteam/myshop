@@ -369,66 +369,88 @@ class _CancelOrderDialogState extends State<CancelOrderDialog> {
             Padding(
               padding: EdgeInsets.fromLTRB(
                 20,
-                10,
+                12,
                 20,
                 MediaQuery.of(context).padding.bottom + 16,
               ),
               child: Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                        FocusScope.of(context).unfocus();
-                        Navigator.pop(context);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      height: 50,
+                      child: OutlinedButton(
+                        onPressed: () {
+                          FocusScope.of(context).unfocus();
+                          Navigator.pop(context);
+                        },
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          side: BorderSide(
+                            color: isDark
+                                ? const Color(0xFF475569)
+                                : const Color(0xFFCBD5E1),
+                          ),
                         ),
-                        side: BorderSide(
-                          color: isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1),
-                        ),
-                      ),
-                      child: Text(
-                        t?.translate('no_go_back') ?? 'No, Go Back',
-                        style: GoogleFonts.poppins(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white70 : const Color(0xFF64748B),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            t?.translate('no_go_back') ?? 'No, Go Back',
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.poppins(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? Colors.white70
+                                  : const Color(0xFF475569),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    flex: 1,
-                    child: ElevatedButton(
-                      onPressed: _canSubmit
-                          ? () {
-                              FocusScope.of(context).unfocus();
-                              final reason = _getFinalReason(langCode);
-                              Navigator.pop(context, reason);
-                            }
-                          : null,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: primaryRed,
-                        disabledBackgroundColor: isDark
-                            ? const Color(0xFF334155)
-                            : const Color(0xFFE2E8F0),
-                        foregroundColor: Colors.white,
-                        disabledForegroundColor: Colors.white38,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                    child: SizedBox(
+                      height: 50,
+                      child: ElevatedButton(
+                        onPressed: _canSubmit
+                            ? () {
+                                FocusScope.of(context).unfocus();
+                                final reason = _getFinalReason(langCode);
+                                Navigator.pop(context, reason);
+                              }
+                            : null,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primaryRed,
+                          disabledBackgroundColor: isDark
+                              ? const Color(0xFF334155)
+                              : const Color(0xFFE2E8F0),
+                          foregroundColor: Colors.white,
+                          disabledForegroundColor: isDark
+                              ? Colors.white38
+                              : const Color(0xFF94A3B8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        t?.translate('yes_cancel_order') ?? 'Yes, Cancel Order',
-                        style: GoogleFonts.poppins(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            t?.translate('yes_cancel_order') ??
+                                'Yes, Cancel Order',
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.poppins(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
                     ),

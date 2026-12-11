@@ -47,6 +47,8 @@ class MenuPage extends StatefulWidget {
 class MenuPageState extends State<MenuPage>
     with AutomaticKeepAliveClientMixin {
   final PlanService _planService = PlanService();
+  static const bool _showBoostAndFlashSection = false;
+
   final SubscriptionService _subscriptionService = SubscriptionService();
   final ReportService _reportService = ReportService();
   final ProfileService _profileService = ProfileService();
@@ -1315,23 +1317,25 @@ class MenuPageState extends State<MenuPage>
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          _buildOperationCard(
-            isDark: isDark,
-            icon: PhosphorIconsFill.trendUp,
-            title: 'Boost & Flash',
-            onTap: () => Navigator.push(
-              context,
-              CupertinoPageRoute(
-                builder: (_) => BoostingServicesPage(
-                  currentSubscription: _currentSubscription,
-                  onRefresh: () {
-                    _loadData();
-                  },
+          if (_showBoostAndFlashSection) ...[
+            const SizedBox(height: 12),
+            _buildOperationCard(
+              isDark: isDark,
+              icon: PhosphorIconsFill.trendUp,
+              title: 'Boost & Flash',
+              onTap: () => Navigator.push(
+                context,
+                CupertinoPageRoute(
+                  builder: (_) => BoostingServicesPage(
+                    currentSubscription: _currentSubscription,
+                    onRefresh: () {
+                      _loadData();
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );

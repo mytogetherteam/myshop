@@ -7,7 +7,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:my_shop/core/presentation/widgets/skeleton.dart';
 import 'package:my_shop/features/reports/presentation/widgets/revenue_card.dart';
-import 'package:my_shop/features/reports/presentation/widgets/summary_card.dart';
 import 'package:my_shop/features/reports/presentation/widgets/best_seller_tile.dart';
 import 'package:my_shop/features/reports/presentation/widgets/order_history_item.dart';
 import 'package:my_shop/features/reports/presentation/screens/all_order_history_screen.dart';
@@ -112,9 +111,9 @@ class ReportPageState extends State<ReportPage>
     if (range.start.year == range.end.year &&
         range.start.month == range.end.month &&
         range.start.day == range.end.day) {
-      return DateFormat('MMM dd, yyyy').format(range.start);
+      return DateFormat('dd MMM yyyy').format(range.start);
     }
-    return '${DateFormat('MMM dd').format(range.start)} - ${DateFormat('MMM dd, yyyy').format(range.end)}';
+    return '${DateFormat('dd MMM').format(range.start)} - ${DateFormat('dd MMM yyyy').format(range.end)}';
   }
 
   Future<void> _navigateToOrder(int orderId) async {
@@ -221,8 +220,9 @@ class ReportPageState extends State<ReportPage>
       lines.add('Top Items:');
       for (int i = 0; i < _bestSellers.length; i++) {
         final item = _bestSellers[i];
-        final revPart =
-            item.revenue > 0 ? ' (฿${NumberFormat('#,##0').format(item.revenue)})' : '';
+        final revPart = item.revenue > 0
+            ? ' (฿${NumberFormat('#,##0').format(item.revenue)})'
+            : '';
         lines.add('${i + 1}. ${item.name} x${item.soldCount}$revPart');
       }
     }
@@ -505,11 +505,13 @@ class ReportPageState extends State<ReportPage>
       backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF6F7FB),
       appBar: canPop
           ? AppBar(
+              titleSpacing: 0,
               title: Text(
                 _tr(t, 'report', 'Reports & Analytics'),
                 style: GoogleFonts.poppins(
-                  fontSize: 17.5,
+                  fontSize: 17,
                   fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
                   color: Theme.of(context).textTheme.bodyLarge?.color,
                 ),
               ),
@@ -519,7 +521,11 @@ class ReportPageState extends State<ReportPage>
               backgroundColor:
                   isDark ? const Color(0xFF0F172A) : const Color(0xFFF6F7FB),
               leading: IconButton(
-                icon: const Icon(Icons.arrow_back_ios_new, size: 19),
+                icon: Icon(
+                  PhosphorIconsBold.arrowLeft,
+                  size: 20,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
                 onPressed: () => Navigator.pop(context),
               ),
               actions: _buildHeaderActions(t, isDark),
@@ -529,61 +535,69 @@ class ReportPageState extends State<ReportPage>
         top: !canPop,
         child: Column(
           children: [
-            Container(
-              color: isDark ? const Color(0xFF1E293B) : Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 10),
+            // Sleek Period Filter Strip
+            Padding(
+              padding: const EdgeInsets.fromLTRB(0, 6, 0, 6),
               child: Row(
                 children: [
                   Expanded(
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: Row(
                         children: List.generate(filterTexts.length, (index) {
                           final isSelected = _selectedFilterIndex == index;
                           return Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: InkWell(
-                              onTap: () {
-                                setState(() => _selectedFilterIndex = index);
-                                if (index == 4) {
-                                  _showCustomDatePicker();
-                                } else {
-                                  _loadData();
-                                }
-                              },
-                              borderRadius: BorderRadius.circular(12),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  gradient: isSelected
-                                      ? AppColors.primaryGradient
-                                      : null,
-                                  color: isSelected ? null : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: isSelected
-                                      ? null
-                                      : Border.all(
-                                          color: isDark
-                                              ? const Color(0xFF334155)
-                                              : const Color(0xFFE2E8F0),
-                                        ),
-                                ),
-                                child: Text(
-                                  filterTexts[index],
-                                  style: GoogleFonts.poppins(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () {
+                                  setState(() => _selectedFilterIndex = index);
+                                  if (index == 4) {
+                                    _showCustomDatePicker();
+                                  } else {
+                                    _loadData();
+                                  }
+                                },
+                                borderRadius: BorderRadius.circular(20),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: isSelected
+                                        ? AppColors.primaryGradient
+                                        : null,
                                     color: isSelected
-                                        ? Colors.white
+                                        ? null
                                         : (isDark
-                                            ? const Color(0xFF94A3B8)
-                                            : const Color(0xFF64748B)),
-                                    fontSize: 13,
-                                    fontWeight: isSelected
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
+                                            ? const Color(0xFF1E293B)
+                                            : Colors.white),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: isSelected
+                                        ? null
+                                        : Border.all(
+                                            color: isDark
+                                                ? const Color(0xFF334155)
+                                                : const Color(0xFFE2E8F0),
+                                          ),
+                                  ),
+                                  child: Text(
+                                    filterTexts[index],
+                                    style: GoogleFonts.poppins(
+                                      color: isSelected
+                                          ? Colors.white
+                                          : (isDark
+                                              ? const Color(0xFFCBD5E1)
+                                              : const Color(0xFF475569)),
+                                      fontSize: 12.5,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -597,71 +611,79 @@ class ReportPageState extends State<ReportPage>
                 ],
               ),
             ),
+
+            // Active Custom Range Pill
             if (_selectedFilterIndex == 4 && _selectedDateRange != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).cardColor,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Theme.of(context).dividerColor),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const GradientWidget(
-                            child: PhosphorIcon(
-                              PhosphorIconsRegular.calendar,
-                              size: 17,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          GestureDetector(
-                            onTap: _showCustomDatePicker,
-                            child: GradientText(
-                              '${DateFormat('MMM dd, yyyy').format(_selectedDateRange!.start)} - ${DateFormat('MMM dd, yyyy').format(_selectedDateRange!.end)}',
-                              style: GoogleFonts.poppins(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          GestureDetector(
-                            onTap: () {
-                              setState(() {
-                                _selectedDateRange = null;
-                                _selectedFilterIndex = 0;
-                              });
-                              _loadData();
-                            },
-                            child: Icon(
-                              Icons.close,
-                              size: 16,
-                              color: isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : const Color(0xFF64748B),
-                            ),
-                          ),
-                        ],
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF334155)
+                            : const Color(0xFFE2E8F0),
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const PhosphorIcon(
+                          PhosphorIconsFill.calendarCheck,
+                          size: 15,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(width: 7),
+                        GestureDetector(
+                          onTap: _showCustomDatePicker,
+                          child: Text(
+                            _formatDateRangeLabel(),
+                            style: GoogleFonts.poppins(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? Colors.white
+                                  : const Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () {
+                            setState(() {
+                              _selectedDateRange = null;
+                              _selectedFilterIndex = 0;
+                            });
+                            _loadData();
+                          },
+                          child: Icon(
+                            Icons.close,
+                            size: 15,
+                            color: isDark
+                                ? const Color(0xFF94A3B8)
+                                : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
+
             Expanded(
               child: RefreshIndicator(
                 onRefresh: _loadData,
                 color: AppColors.primary,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
                   children: _isLoading
                       ? _buildSkeletons()
                       : _buildContent(isDark, t),
@@ -680,36 +702,75 @@ class ReportPageState extends State<ReportPage>
         valueListenable: PrinterStorageService.instance.isFeatureEnabledNotifier,
         builder: (context, printerEnabled, _) {
           if (!printerEnabled) return const SizedBox.shrink();
-          return IconButton(
-            tooltip: _tr(t, 'print_z_report', 'Print Z-Report'),
-            onPressed: (_isLoading || _summary == null || _isPrintingZReport)
-                ? null
-                : _printZReport,
-            icon: _isPrintingZReport
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(
-                    PhosphorIconsRegular.printer,
-                    size: 20,
-                    color: AppColors.primary,
-                  ),
+          return Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: _buildCircleIconAction(
+              tooltip: _tr(t, 'print_z_report', 'Print Z-Report'),
+              isDark: isDark,
+              onTap: (_isLoading || _summary == null || _isPrintingZReport)
+                  ? null
+                  : _printZReport,
+              child: _isPrintingZReport
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(
+                      PhosphorIconsBold.printer,
+                      size: 16,
+                      color: AppColors.primary,
+                    ),
+            ),
           );
         },
       ),
-      IconButton(
-        tooltip: _tr(t, 'copy_summary', 'Copy Summary'),
-        onPressed: (_isLoading || _summary == null) ? null : _copyReportSummary,
-        icon: Icon(
-          PhosphorIconsRegular.shareNetwork,
-          size: 20,
-          color: isDark ? Colors.white : const Color(0xFF334155),
+      Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: _buildCircleIconAction(
+          tooltip: _tr(t, 'copy_summary', 'Copy Summary'),
+          isDark: isDark,
+          onTap: (_isLoading || _summary == null) ? null : _copyReportSummary,
+          child: Icon(
+            PhosphorIconsBold.shareNetwork,
+            size: 16,
+            color: isDark ? Colors.white : const Color(0xFF334155),
+          ),
         ),
       ),
-      const SizedBox(width: 4),
     ];
+  }
+
+  Widget _buildCircleIconAction({
+    required String tooltip,
+    required bool isDark,
+    required VoidCallback? onTap,
+    required Widget child,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isDark
+                    ? const Color(0xFF334155)
+                    : const Color(0xFFE2E8F0),
+              ),
+            ),
+            child: Center(child: child),
+          ),
+        ),
+      ),
+    );
   }
 
   List<Widget> _buildContent(bool isDark, AppLocalizations? t) {
@@ -718,6 +779,10 @@ class ReportPageState extends State<ReportPage>
     final trendRaw = s?.revenueTrend ?? '0%';
     final isTrendNegative = trendRaw.trim().startsWith('-');
     final range = _currentRange();
+    final showCod = s != null &&
+        (s.codEnabled ||
+            s.paymentSplit.codAmount > 0 ||
+            s.paymentSplit.codCount > 0);
 
     String getRevenueCardTitle() {
       switch (_selectedFilterIndex) {
@@ -737,6 +802,7 @@ class ReportPageState extends State<ReportPage>
     }
 
     return [
+      // 1. Hero Revenue Card (Gross Food Sales, Net Payout, Orders, Avg Order + Ledger shortcut)
       RevenueCard(
         title: getRevenueCardTitle(),
         dateRange: _formatDateRangeLabel(),
@@ -758,169 +824,56 @@ class ReportPageState extends State<ReportPage>
           );
         },
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 14),
 
-      // 2x2 Operational KPIs
-      Row(
-        children: [
-          Expanded(
-            child: SummaryCard(
-              label: _tr(t, 'completed', 'Completed'),
-              value: (s?.completedOrders ?? 0).toString(),
-              trend: s != null && s.orders > 0
-                  ? '${((s.completedOrders / s.orders) * 100).round()}%'
-                  : 'Success',
-              isPositive: true,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SummaryCard(
-              label: _tr(t, 'cancelled', 'Cancelled'),
-              value: (s?.cancelledCount ?? 0).toString(),
-              trend: (s?.cancelBreakdown.lostRevenue ?? 0) > 0
-                  ? '-฿${currencyFormat.format(s!.cancelBreakdown.lostRevenue)}'
-                  : 'Total',
-              isPositive: false,
-              isTrendPositive: false,
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      Row(
-        children: [
-          Expanded(
-            child: SummaryCard(
-              label: _tr(t, 'avg_wait_time', 'Avg Wait Time'),
-              value: (s?.avgWaitTime ?? 0).toString(),
-              unit: 'min',
-              trend: _tr(t, 'period', 'Period'),
-              isPositive: true,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SummaryCard(
-              label: _tr(t, 'items_sold', 'Items Sold'),
-              value: (s?.itemsSold ?? 0).toString(),
-              trend: _tr(t, 'period', 'Period'),
-              isPositive: true,
-            ),
-          ),
-        ],
-      ),
+      // 2. Unified Operations Snapshot (Completed, Cancelled + Lost ฿ + Reasons, Items Sold, Avg Wait)
+      _buildOperationsSnapshotCard(s, isDark, t),
 
-      // Sales Chart + Peak Hour Card
+      // 3. Sales Trend & Peak Hour Chart
       if (s != null && s.salesSeries.isNotEmpty) ...[
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         _buildSalesChartCard(s, isDark, t),
       ],
 
-      // Payment Breakdown (shows COD split only when COD is enabled on backend or present in historical orders)
+      // 4. Unified Channels Card (Delivery vs Pick-Up, plus COD vs QR ONLY when COD is enabled)
       if (s != null) ...[
-        const SizedBox(height: 16),
-        if (s.codEnabled ||
-            s.paymentSplit.codAmount > 0 ||
-            s.paymentSplit.codCount > 0)
-          _buildBreakdownCard(
-            isDark: isDark,
-            icon: PhosphorIconsFill.wallet,
-            title: _tr(t, 'payment_methods_title', 'Payment Breakdown'),
-            leftLabel: _tr(t, 'cod_cash_income', 'Cash (COD)'),
-            leftAmount: s.paymentSplit.codAmount,
-            leftCount: s.paymentSplit.codCount,
-            leftColor: AppColors.secondary,
-            rightLabel: _tr(t, 'bank_transfer_qr', 'QR / Online'),
-            rightAmount: s.paymentSplit.qrOnlineAmount,
-            rightCount: s.paymentSplit.qrOnlineCount,
-            rightColor: AppColors.primary,
-            t: t,
-          )
-        else
-          _buildSinglePaymentCard(
-            isDark: isDark,
-            title: _tr(t, 'payment_methods_title', 'Payment Breakdown'),
-            channelLabel: _tr(t, 'bank_transfer_qr', 'Bank Transfer (App QR)'),
-            amount: s.paymentSplit.qrOnlineAmount,
-            count: s.paymentSplit.qrOnlineCount,
-            t: t,
-          ),
-        const SizedBox(height: 12),
-        _buildBreakdownCard(
-          isDark: isDark,
-          icon: PhosphorIconsFill.moped,
-          title: _tr(t, 'order_types_title', 'Order Types'),
-          leftLabel: _tr(t, 'delivery_label', 'Delivery'),
-          leftAmount: s.orderTypeSplit.deliveryAmount,
-          leftCount: s.orderTypeSplit.deliveryCount,
-          leftColor: const Color(0xFF0EA5E9),
-          rightLabel: _tr(t, 'pickup_label', 'Pick-Up'),
-          rightAmount: s.orderTypeSplit.pickupAmount,
-          rightCount: s.orderTypeSplit.pickupCount,
-          rightColor: const Color(0xFF10B981),
-          t: t,
-        ),
+        const SizedBox(height: 14),
+        _buildChannelsCard(s, showCod: showCod, isDark: isDark, t: t),
       ],
 
-      // Cancelled / Lost Revenue Insights
-      if (s != null && s.cancelledCount > 0) ...[
-        const SizedBox(height: 12),
-        _buildCancellationLossCard(s, isDark, t),
-      ],
-
-      // Best Sellers
-      const SizedBox(height: 26),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            _tr(t, 'best_sellers', 'Best Sellers'),
-            style: GoogleFonts.poppins(
-              fontSize: 17.5,
-              fontWeight: FontWeight.w700,
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          if (_bestSellers.isNotEmpty)
-            GestureDetector(
-              onTap: () {
+      // 5. Best Sellers (Qty + Revenue)
+      const SizedBox(height: 22),
+      _buildSectionHeader(
+        icon: PhosphorIconsFill.crown,
+        title: _tr(t, 'best_sellers', 'Best Sellers'),
+        actionLabel: _bestSellers.isNotEmpty
+            ? _tr(t, 'view_all', 'See all')
+            : null,
+        onAction: _bestSellers.isNotEmpty
+            ? () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (context) => TopSellingItemsScreen(
+                    builder: (_) => TopSellingItemsScreen(
                       initialFilterIndex: _selectedFilterIndex,
                       initialDateRange: _selectedDateRange,
                     ),
                   ),
                 );
-              },
-              child: Row(
-                children: [
-                  Text(
-                    _tr(t, 'view_all', 'See more'),
-                    style: GoogleFonts.poppins(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  const PhosphorIcon(
-                    PhosphorIconsRegular.arrowRight,
-                    size: 16,
-                    color: AppColors.primary,
-                  ),
-                ],
-              ),
-            ),
-        ],
+              }
+            : null,
+        isDark: isDark,
       ),
-      const SizedBox(height: 12),
+      const SizedBox(height: 10),
       if (_bestSellers.isEmpty)
         _buildSectionEmpty(
-          _tr(t, 'no_top_selling_items_yet', 'No sales data for this period'),
-          isDark,
+          icon: PhosphorIconsRegular.forkKnife,
+          text: _tr(
+            t,
+            'no_top_selling_items_yet',
+            'No sales data for this period',
+          ),
+          isDark: isDark,
         )
       else
         Container(
@@ -930,69 +883,57 @@ class ReportPageState extends State<ReportPage>
             children: List.generate(_bestSellers.length, (index) {
               final item = _bestSellers[index];
               final maxSold = _bestSellers.first.soldCount;
-              return BestSellerTile(
-                rank: index + 1,
-                name: item.name,
-                soldCount: item.soldCount,
-                revenue: item.revenue,
-                progress: maxSold > 0 ? item.soldCount / maxSold : 0,
-                isTopThree: index < 3,
+              return Column(
+                children: [
+                  BestSellerTile(
+                    rank: index + 1,
+                    name: item.name,
+                    soldCount: item.soldCount,
+                    revenue: item.revenue,
+                    progress: maxSold > 0 ? item.soldCount / maxSold : 0,
+                    isTopThree: index < 3,
+                  ),
+                  if (index < _bestSellers.length - 1)
+                    Divider(
+                      height: 1,
+                      color: isDark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFF1F5F9),
+                    ),
+                ],
               );
             }),
           ),
         ),
 
-      // Order History
-      const SizedBox(height: 26),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            _tr(t, 'order_history', 'Order History'),
-            style: GoogleFonts.poppins(
-              fontSize: 17.5,
-              fontWeight: FontWeight.w700,
-              color: Theme.of(context).textTheme.bodyLarge?.color,
-            ),
-          ),
-          if (_orderHistory.isNotEmpty)
-            GestureDetector(
-              onTap: () {
+      // 6. Recent Order History
+      const SizedBox(height: 22),
+      _buildSectionHeader(
+        icon: PhosphorIconsFill.receipt,
+        title: _tr(t, 'order_history', 'Order History'),
+        actionLabel: _orderHistory.isNotEmpty
+            ? _tr(t, 'view_all', 'See all')
+            : null,
+        onAction: _orderHistory.isNotEmpty
+            ? () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (context) => AllOrderHistoryScreen(
+                    builder: (_) => AllOrderHistoryScreen(
                       initialMonth: range.start,
                     ),
                   ),
                 );
-              },
-              child: Row(
-                children: [
-                  Text(
-                    _tr(t, 'view_all', 'See more'),
-                    style: GoogleFonts.poppins(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  const PhosphorIcon(
-                    PhosphorIconsRegular.arrowRight,
-                    size: 16,
-                    color: AppColors.primary,
-                  ),
-                ],
-              ),
-            ),
-        ],
+              }
+            : null,
+        isDark: isDark,
       ),
-      const SizedBox(height: 12),
+      const SizedBox(height: 10),
       if (_orderHistory.isEmpty)
         _buildSectionEmpty(
-          _tr(t, 'no_orders_yet', 'No orders found'),
-          isDark,
+          icon: PhosphorIconsRegular.receiptX,
+          text: _tr(t, 'no_orders_yet', 'No orders found'),
+          isDark: isDark,
         )
       else
         Container(
@@ -1004,6 +945,13 @@ class ReportPageState extends State<ReportPage>
               final upperStatus = order.status.toUpperCase();
               final isCancelled =
                   upperStatus == 'CANCELED' || upperStatus == 'CANCELLED';
+              final isFinished =
+                  upperStatus == 'DELIVERED' || upperStatus == 'PICKED_UP';
+              final statusColor = isCancelled
+                  ? const Color(0xFFEF4444)
+                  : isFinished
+                      ? const Color(0xFF10B981)
+                      : const Color(0xFFF59E0B);
               return Column(
                 children: [
                   OrderHistoryItem(
@@ -1011,9 +959,7 @@ class ReportPageState extends State<ReportPage>
                     time: DateFormat('hh:mm a').format(order.createdAt.toLocal()),
                     status: order.status,
                     amount: currencyFormat.format(order.totalAmount),
-                    statusColor: isCancelled
-                        ? const Color(0xFFEF4444)
-                        : const Color(0xFF22C55E),
+                    statusColor: statusColor,
                     onTap: () => _navigateToOrder(order.id),
                   ),
                   if (idx < _orderHistory.length - 1)
@@ -1028,8 +974,311 @@ class ReportPageState extends State<ReportPage>
             }),
           ),
         ),
-      const SizedBox(height: 24),
+      const SizedBox(height: 20),
     ];
+  }
+
+  /// Single sleek 2x2 KPI card (replaces 4 separate SummaryCards + duplicate Cancelled Loss card).
+  Widget _buildOperationsSnapshotCard(
+    SalesSummaryModel? s,
+    bool isDark,
+    AppLocalizations? t,
+  ) {
+    final fmt = NumberFormat('#,##0');
+    final completed = s?.completedOrders ?? 0;
+    final totalOrders = s?.orders ?? 0;
+    final completionRate =
+        totalOrders > 0 ? '${((completed / totalOrders) * 100).round()}%' : null;
+    final cancelled = s?.cancelledCount ?? 0;
+    final lostRev = s?.cancelBreakdown.lostRevenue ?? 0;
+    final itemsSold = s?.itemsSold ?? 0;
+    final avgWait = s?.avgWaitTime ?? 0;
+    final dividerColor =
+        isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9);
+    final cancel = s?.cancelBreakdown;
+
+    return Container(
+      decoration: _cardDecoration(isDark),
+      child: Column(
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              children: [
+                Expanded(
+                  child: _buildKpiCell(
+                    icon: PhosphorIconsFill.checkCircle,
+                    iconColor: const Color(0xFF10B981),
+                    label: _tr(t, 'completed', 'Completed'),
+                    value: '$completed',
+                    badge: completionRate,
+                    badgeColor: const Color(0xFF10B981),
+                    isDark: isDark,
+                  ),
+                ),
+                VerticalDivider(width: 1, thickness: 1, color: dividerColor),
+                Expanded(
+                  child: _buildKpiCell(
+                    icon: PhosphorIconsFill.xCircle,
+                    iconColor: const Color(0xFFEF4444),
+                    label: _tr(t, 'cancelled', 'Cancelled'),
+                    value: '$cancelled',
+                    badge: lostRev > 0 ? '-฿${fmt.format(lostRev)}' : null,
+                    badgeColor: const Color(0xFFEF4444),
+                    isDark: isDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, thickness: 1, color: dividerColor),
+          IntrinsicHeight(
+            child: Row(
+              children: [
+                Expanded(
+                  child: _buildKpiCell(
+                    icon: PhosphorIconsFill.shoppingBagOpen,
+                    iconColor: const Color(0xFF6366F1),
+                    label: _tr(t, 'items_sold', 'Items Sold'),
+                    value: '$itemsSold',
+                    isDark: isDark,
+                  ),
+                ),
+                VerticalDivider(width: 1, thickness: 1, color: dividerColor),
+                Expanded(
+                  child: _buildKpiCell(
+                    icon: PhosphorIconsFill.timer,
+                    iconColor: const Color(0xFFF59E0B),
+                    label: _tr(t, 'avg_wait_time', 'Avg Wait'),
+                    value: '$avgWait',
+                    unit: 'min',
+                    isDark: isDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Inline cancellation reason footer (only when cancellations occurred)
+          if (cancelled > 0 && cancel != null) ...[
+            Divider(height: 1, thickness: 1, color: dividerColor),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEF4444)
+                    .withValues(alpha: isDark ? 0.1 : 0.045),
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(20),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Icon(
+                    PhosphorIconsFill.warningCircle,
+                    size: 14,
+                    color: Color(0xFFEF4444),
+                  ),
+                  if (cancel.bySystemMissed > 0)
+                    _buildCancelReasonTag(
+                      'Missed: ${cancel.bySystemMissed}',
+                      isDark,
+                    ),
+                  if (cancel.byCustomer > 0)
+                    _buildCancelReasonTag(
+                      'Customer: ${cancel.byCustomer}',
+                      isDark,
+                    ),
+                  if (cancel.byShop > 0)
+                    _buildCancelReasonTag('Shop: ${cancel.byShop}', isDark),
+                  if (cancel.byAdmin > 0)
+                    _buildCancelReasonTag('Admin: ${cancel.byAdmin}', isDark),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKpiCell({
+    required IconData icon,
+    required Color iconColor,
+    required String label,
+    required String value,
+    String? unit,
+    String? badge,
+    Color? badgeColor,
+    required bool isDark,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: isDark ? 0.18 : 0.11),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, size: 14, color: iconColor),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF64748B),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: GoogleFonts.poppins(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (unit != null) ...[
+                const SizedBox(width: 4),
+                Text(
+                  unit,
+                  style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark
+                        ? const Color(0xFF94A3B8)
+                        : const Color(0xFF64748B),
+                  ),
+                ),
+              ],
+              const Spacer(),
+              if (badge != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: (badgeColor ?? iconColor)
+                        .withValues(alpha: isDark ? 0.18 : 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    badge,
+                    style: GoogleFonts.poppins(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: badgeColor ?? iconColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCancelReasonTag(String text, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF0F172A)
+            : Colors.white.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Text(
+        text,
+        style: GoogleFonts.poppins(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader({
+    required IconData icon,
+    required String title,
+    String? actionLabel,
+    VoidCallback? onAction,
+    required bool isDark,
+  }) {
+    return Row(
+      children: [
+        Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            gradient: AppColors.primaryGradient,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, size: 14, color: Colors.white),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            title,
+            style: GoogleFonts.poppins(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+              color: isDark ? Colors.white : const Color(0xFF0F172A),
+            ),
+          ),
+        ),
+        if (actionLabel != null && onAction != null)
+          InkWell(
+            onTap: onAction,
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              child: Row(
+                children: [
+                  Text(
+                    actionLabel,
+                    style: GoogleFonts.poppins(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  const PhosphorIcon(
+                    PhosphorIconsBold.caretRight,
+                    size: 13,
+                    color: AppColors.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   BoxDecoration _cardDecoration(bool isDark) {
@@ -1049,18 +1298,36 @@ class ReportPageState extends State<ReportPage>
     );
   }
 
-  Widget _buildSectionEmpty(String text, bool isDark) {
+  Widget _buildSectionEmpty({
+    required IconData icon,
+    required String text,
+    required bool isDark,
+  }) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
+      padding: const EdgeInsets.symmetric(vertical: 22, horizontal: 16),
       decoration: _cardDecoration(isDark),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: GoogleFonts.poppins(
-          fontSize: 13,
-          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-        ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: 18,
+            color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              text,
+              style: GoogleFonts.poppins(
+                fontSize: 13,
+                color: isDark
+                    ? const Color(0xFF94A3B8)
+                    : const Color(0xFF64748B),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1075,209 +1342,14 @@ class ReportPageState extends State<ReportPage>
     for (final pt in series) {
       if (pt.amount > maxY) maxY = pt.amount;
     }
-    if (maxY <= 0) maxY = 100;
-    final chartMaxY = maxY * 1.22;
+    final hasAnySales = maxY > 0;
+    final chartMaxY = (hasAnySales ? maxY : 100) * 1.22;
     final labelStep = series.length <= 7
         ? 1
         : series.length <= 16
             ? 3
             : 5;
 
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: _cardDecoration(isDark),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  gradient: AppColors.primaryGradient,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  PhosphorIconsFill.chartBar,
-                  color: Colors.white,
-                  size: 17,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  s.isHourlySeries
-                      ? _tr(t, 'hourly_sales_title', 'Hourly Sales & Peak Time')
-                      : _tr(t, 'sales_trend_title', 'Daily Sales Trend'),
-                  style: GoogleFonts.poppins(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (s.peakHour != null) ...[
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppColors.secondary.withValues(alpha: isDark ? 0.16 : 0.1),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    PhosphorIconsFill.fire,
-                    size: 14,
-                    color: AppColors.secondary,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '${_tr(t, 'peak_hour_label', 'Peak Hour')}: ${s.peakHour!.label}  •  ${s.peakHour!.orders} ${_tr(t, 'orders_count_unit', 'Orders')}',
-                      style: GoogleFonts.poppins(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? const Color(0xFFFDE68A)
-                            : const Color(0xFFB45309),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 18),
-          SizedBox(
-            height: 165,
-            child: BarChart(
-              BarChartData(
-                alignment: BarChartAlignment.spaceAround,
-                maxY: chartMaxY,
-                gridData: FlGridData(
-                  show: true,
-                  drawVerticalLine: false,
-                  horizontalInterval: chartMaxY / 4,
-                  getDrawingHorizontalLine: (_) => FlLine(
-                    color: isDark
-                        ? const Color(0xFF334155)
-                        : const Color(0xFFF1F5F9),
-                    strokeWidth: 1,
-                  ),
-                ),
-                borderData: FlBorderData(show: false),
-                barTouchData: BarTouchData(
-                  enabled: true,
-                  touchTooltipData: BarTouchTooltipData(
-                    getTooltipColor: (_) =>
-                        isDark ? const Color(0xFF0F172A) : const Color(0xFF1E293B),
-                    tooltipBorderRadius: BorderRadius.circular(10),
-                    fitInsideHorizontally: true,
-                    getTooltipItem: (group, groupIndex, rod, rodIndex) {
-                      final pt = series[group.x.toInt()];
-                      return BarTooltipItem(
-                        '${pt.label}\n฿${NumberFormat('#,##0').format(pt.amount)} (${pt.orders})',
-                        GoogleFonts.poppins(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                titlesData: FlTitlesData(
-                  topTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  rightTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  leftTitles: const AxisTitles(
-                    sideTitles: SideTitles(showTitles: false),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 24,
-                      getTitlesWidget: (val, meta) {
-                        final idx = val.toInt();
-                        if (idx < 0 || idx >= series.length) {
-                          return const SizedBox.shrink();
-                        }
-                        if (idx % labelStep != 0 && idx != series.length - 1) {
-                          return const SizedBox.shrink();
-                        }
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            series[idx].label,
-                            style: GoogleFonts.poppins(
-                              fontSize: 10,
-                              color: isDark
-                                  ? const Color(0xFF94A3B8)
-                                  : const Color(0xFF64748B),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                barGroups: List.generate(series.length, (i) {
-                  final pt = series[i];
-                  final barWidth = series.length > 20
-                      ? 6.0
-                      : series.length > 10
-                          ? 10.0
-                          : 18.0;
-                  return BarChartGroupData(
-                    x: i,
-                    barRods: [
-                      BarChartRodData(
-                        toY: pt.amount,
-                        width: barWidth,
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(6),
-                        ),
-                        gradient: pt.amount > 0
-                            ? AppColors.primaryGradient
-                            : LinearGradient(
-                                colors: [
-                                  isDark
-                                      ? const Color(0xFF334155)
-                                      : const Color(0xFFE2E8F0),
-                                  isDark
-                                      ? const Color(0xFF334155)
-                                      : const Color(0xFFE2E8F0),
-                                ],
-                              ),
-                      ),
-                    ],
-                  );
-                }),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSinglePaymentCard({
-    required bool isDark,
-    required String title,
-    required String channelLabel,
-    required double amount,
-    required int count,
-    required AppLocalizations? t,
-  }) {
-    final fmt = NumberFormat('#,##0');
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: _cardDecoration(isDark),
@@ -1287,22 +1359,26 @@ class ReportPageState extends State<ReportPage>
           Row(
             children: [
               Container(
-                width: 32,
-                height: 32,
+                width: 30,
+                height: 30,
                 decoration: BoxDecoration(
                   gradient: AppColors.primaryGradient,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(9),
                 ),
                 child: const Icon(
-                  PhosphorIconsFill.wallet,
+                  PhosphorIconsFill.chartBar,
                   color: Colors.white,
-                  size: 16,
+                  size: 15,
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  title,
+                  s.isHourlySeries
+                      ? _tr(t, 'hourly_sales_title', 'Hourly Sales & Peak Time')
+                      : _tr(t, 'sales_trend_title', 'Daily Sales Trend'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.poppins(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
@@ -1310,81 +1386,247 @@ class ReportPageState extends State<ReportPage>
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(13),
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: isDark ? 0.12 : 0.06),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.primary.withValues(alpha: isDark ? 0.28 : 0.18),
-              ),
-            ),
-            child: Row(
-              children: [
+              if (s.peakHour != null) ...[
+                const SizedBox(width: 8),
                 Container(
-                  width: 36,
-                  height: 36,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: isDark ? 0.22 : 0.14),
-                    borderRadius: BorderRadius.circular(10),
+                    color: AppColors.secondary
+                        .withValues(alpha: isDark ? 0.16 : 0.11),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(
-                    PhosphorIconsFill.bank,
-                    color: AppColors.primary,
-                    size: 18,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        channelLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.poppins(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
-                        ),
+                      const Icon(
+                        PhosphorIconsFill.fire,
+                        size: 12,
+                        color: AppColors.secondary,
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(width: 4),
                       Text(
-                        '$count ${_tr(t, 'orders_count_unit', 'Orders')}',
+                        s.peakHour!.label,
                         style: GoogleFonts.poppins(
-                          fontSize: 11,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
                           color: isDark
-                              ? const Color(0xFF94A3B8)
-                              : const Color(0xFF64748B),
+                              ? const Color(0xFFFDE68A)
+                              : const Color(0xFFB45309),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 10),
-                Text(
-                  '฿${fmt.format(amount)}',
-                  style: GoogleFonts.poppins(
-                    fontSize: 17.5,
-                    fontWeight: FontWeight.w800,
-                    color: isDark ? Colors.white : AppColors.primary,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
               ],
-            ),
+            ],
           ),
+          if (!hasAnySales) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 12),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF0F172A)
+                    : const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _tr(
+                  t,
+                  'no_top_selling_items_yet',
+                  'No sales data for this period',
+                ),
+                textAlign: TextAlign.center,
+                style: GoogleFonts.poppins(
+                  fontSize: 12.5,
+                  color: isDark
+                      ? const Color(0xFF94A3B8)
+                      : const Color(0xFF64748B),
+                ),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 155,
+              child: BarChart(
+                BarChartData(
+                  alignment: BarChartAlignment.spaceAround,
+                  maxY: chartMaxY,
+                  gridData: FlGridData(
+                    show: true,
+                    drawVerticalLine: false,
+                    horizontalInterval: chartMaxY / 4,
+                    getDrawingHorizontalLine: (_) => FlLine(
+                      color: isDark
+                          ? const Color(0xFF334155)
+                          : const Color(0xFFF1F5F9),
+                      strokeWidth: 1,
+                    ),
+                  ),
+                  borderData: FlBorderData(show: false),
+                  barTouchData: BarTouchData(
+                    enabled: true,
+                    touchTooltipData: BarTouchTooltipData(
+                      getTooltipColor: (_) => isDark
+                          ? const Color(0xFF0F172A)
+                          : const Color(0xFF1E293B),
+                      tooltipBorderRadius: BorderRadius.circular(10),
+                      fitInsideHorizontally: true,
+                      getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                        final pt = series[group.x.toInt()];
+                        return BarTooltipItem(
+                          '${pt.label}\n฿${NumberFormat('#,##0').format(pt.amount)} (${pt.orders})',
+                          GoogleFonts.poppins(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  titlesData: FlTitlesData(
+                    topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false),
+                    ),
+                    bottomTitles: AxisTitles(
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                        reservedSize: 22,
+                        getTitlesWidget: (val, meta) {
+                          final idx = val.toInt();
+                          if (idx < 0 || idx >= series.length) {
+                            return const SizedBox.shrink();
+                          }
+                          if (idx % labelStep != 0 &&
+                              idx != series.length - 1) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 5),
+                            child: Text(
+                              series[idx].label,
+                              style: GoogleFonts.poppins(
+                                fontSize: 10,
+                                color: isDark
+                                    ? const Color(0xFF94A3B8)
+                                    : const Color(0xFF64748B),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  barGroups: List.generate(series.length, (i) {
+                    final pt = series[i];
+                    final barWidth = series.length > 20
+                        ? 6.0
+                        : series.length > 10
+                            ? 10.0
+                            : 18.0;
+                    return BarChartGroupData(
+                      x: i,
+                      barRods: [
+                        BarChartRodData(
+                          toY: pt.amount,
+                          width: barWidth,
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(6),
+                          ),
+                          gradient: pt.amount > 0
+                              ? AppColors.primaryGradient
+                              : LinearGradient(
+                                  colors: [
+                                    isDark
+                                        ? const Color(0xFF334155)
+                                        : const Color(0xFFE2E8F0),
+                                    isDark
+                                        ? const Color(0xFF334155)
+                                        : const Color(0xFFE2E8F0),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    );
+                  }),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildBreakdownCard({
+  /// Unified Channels Card: always shows Delivery vs Pick-Up; includes COD vs QR
+  /// section ONLY when COD is enabled on backend (eliminating duplicate revenue cards).
+  Widget _buildChannelsCard(
+    SalesSummaryModel s, {
+    required bool showCod,
     required bool isDark,
+    required AppLocalizations? t,
+  }) {
+    final dividerColor =
+        isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _cardDecoration(isDark),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSplitSection(
+            icon: PhosphorIconsFill.moped,
+            title: _tr(t, 'order_types_title', 'Order Types'),
+            leftLabel: _tr(t, 'delivery_label', 'Delivery'),
+            leftAmount: s.orderTypeSplit.deliveryAmount,
+            leftCount: s.orderTypeSplit.deliveryCount,
+            leftColor: const Color(0xFF0EA5E9),
+            rightLabel: _tr(t, 'pickup_label', 'Pick-Up'),
+            rightAmount: s.orderTypeSplit.pickupAmount,
+            rightCount: s.orderTypeSplit.pickupCount,
+            rightColor: const Color(0xFF10B981),
+            isDark: isDark,
+            t: t,
+          ),
+          if (showCod) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Divider(height: 1, thickness: 1, color: dividerColor),
+            ),
+            _buildSplitSection(
+              icon: PhosphorIconsFill.wallet,
+              title: _tr(t, 'payment_methods_title', 'Payment Breakdown'),
+              leftLabel: _tr(t, 'cod_cash_income', 'Cash (COD)'),
+              leftAmount: s.paymentSplit.codAmount,
+              leftCount: s.paymentSplit.codCount,
+              leftColor: AppColors.secondary,
+              rightLabel: _tr(t, 'bank_transfer_qr', 'Bank Transfer (App QR)'),
+              rightAmount: s.paymentSplit.qrOnlineAmount,
+              rightCount: s.paymentSplit.qrOnlineCount,
+              rightColor: AppColors.primary,
+              isDark: isDark,
+              t: t,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSplitSection({
     required IconData icon,
     required String title,
     required String leftLabel,
@@ -1395,6 +1637,7 @@ class ReportPageState extends State<ReportPage>
     required double rightAmount,
     required int rightCount,
     required Color rightColor,
+    required bool isDark,
     required AppLocalizations? t,
   }) {
     final total = leftAmount + rightAmount;
@@ -1402,98 +1645,96 @@ class ReportPageState extends State<ReportPage>
     final rightPct = total > 0 ? (100 - leftPct) : 0;
     final fmt = NumberFormat('#,##0');
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: _cardDecoration(isDark),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  gradient: AppColors.primaryGradient,
-                  borderRadius: BorderRadius.circular(10),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                gradient: AppColors.primaryGradient,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(icon, color: Colors.white, size: 15),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                style: GoogleFonts.poppins(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
                 ),
-                child: Icon(icon, color: Colors.white, size: 16),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(5),
+          child: SizedBox(
+            height: 6,
+            child: total > 0
+                ? Row(
+                    children: [
+                      if (leftPct > 0)
+                        Expanded(
+                          flex: leftPct.clamp(1, 100),
+                          child: Container(color: leftColor),
+                        ),
+                      if (leftPct > 0 && rightPct > 0)
+                        const SizedBox(width: 2),
+                      if (rightPct > 0)
+                        Expanded(
+                          flex: rightPct.clamp(1, 100),
+                          child: Container(color: rightColor),
+                        ),
+                    ],
+                  )
+                : Container(
+                    color: isDark
+                        ? const Color(0xFF334155)
+                        : const Color(0xFFF1F5F9),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: _buildSplitTile(
+                  label: leftLabel,
+                  amount: '฿${fmt.format(leftAmount)}',
+                  meta:
+                      '$leftCount ${_tr(t, 'orders_count_unit', 'Orders')} • $leftPct%',
+                  accent: leftColor,
+                  isDark: isDark,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  title,
-                  style: GoogleFonts.poppins(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
+                child: _buildSplitTile(
+                  label: rightLabel,
+                  amount: '฿${fmt.format(rightAmount)}',
+                  meta:
+                      '$rightCount ${_tr(t, 'orders_count_unit', 'Orders')} • $rightPct%',
+                  accent: rightColor,
+                  isDark: isDark,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(5),
-            child: SizedBox(
-              height: 6,
-              child: total > 0
-                  ? Row(
-                      children: [
-                        if (leftPct > 0)
-                          Expanded(
-                            flex: leftPct.clamp(1, 100),
-                            child: Container(color: leftColor),
-                          ),
-                        if (leftPct > 0 && rightPct > 0)
-                          const SizedBox(width: 2),
-                        if (rightPct > 0)
-                          Expanded(
-                            flex: rightPct.clamp(1, 100),
-                            child: Container(color: rightColor),
-                          ),
-                      ],
-                    )
-                  : Container(
-                      color: isDark
-                          ? const Color(0xFF334155)
-                          : const Color(0xFFF1F5F9),
-                    ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: _buildSplitPill(
-                    label: leftLabel,
-                    amount: '฿${fmt.format(leftAmount)}',
-                    meta: '$leftCount ${_tr(t, 'orders_count_unit', 'Orders')} • $leftPct%',
-                    accent: leftColor,
-                    isDark: isDark,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildSplitPill(
-                    label: rightLabel,
-                    amount: '฿${fmt.format(rightAmount)}',
-                    meta: '$rightCount ${_tr(t, 'orders_count_unit', 'Orders')} • $rightPct%',
-                    accent: rightColor,
-                    isDark: isDark,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
-  Widget _buildSplitPill({
+  Widget _buildSplitTile({
     required String label,
     required String amount,
     required String meta,
@@ -1567,116 +1808,15 @@ class ReportPageState extends State<ReportPage>
     );
   }
 
-  Widget _buildCancellationLossCard(
-    SalesSummaryModel s,
-    bool isDark,
-    AppLocalizations? t,
-  ) {
-    final c = s.cancelBreakdown;
-    final fmt = NumberFormat('#,##0');
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.12 : 0.06),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: const Color(0xFFEF4444).withValues(alpha: isDark ? 0.35 : 0.22),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                PhosphorIconsFill.warningCircle,
-                color: Color(0xFFEF4444),
-                size: 18,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _tr(t, 'cancelled_loss_title', 'Cancelled & Missed Revenue'),
-                  style: GoogleFonts.poppins(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : const Color(0xFF991B1B),
-                  ),
-                ),
-              ),
-              Text(
-                '-฿${fmt.format(c.lostRevenue)}',
-                style: GoogleFonts.poppins(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                  color: const Color(0xFFDC2626),
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (c.bySystemMissed > 0)
-                _buildLossChip('Missed (Auto): ${c.bySystemMissed}', isDark),
-              if (c.byCustomer > 0)
-                _buildLossChip('Customer: ${c.byCustomer}', isDark),
-              if (c.byShop > 0) _buildLossChip('Shop: ${c.byShop}', isDark),
-              if (c.byAdmin > 0) _buildLossChip('Admin: ${c.byAdmin}', isDark),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLossChip(String label, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF1E293B)
-            : Colors.white.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        label,
-        style: GoogleFonts.poppins(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-          color: isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C),
-        ),
-      ),
-    );
-  }
-
   List<Widget> _buildSkeletons() {
-    return [
-      const Skeleton(height: 195, borderRadius: 24),
-      const SizedBox(height: 16),
-      Row(
-        children: const [
-          Expanded(child: Skeleton(height: 96, borderRadius: 16)),
-          SizedBox(width: 12),
-          Expanded(child: Skeleton(height: 96, borderRadius: 16)),
-        ],
-      ),
-      const SizedBox(height: 12),
-      Row(
-        children: const [
-          Expanded(child: Skeleton(height: 96, borderRadius: 16)),
-          SizedBox(width: 12),
-          Expanded(child: Skeleton(height: 96, borderRadius: 16)),
-        ],
-      ),
-      const SizedBox(height: 16),
-      const Skeleton(height: 210, borderRadius: 20),
-      const SizedBox(height: 16),
-      const Skeleton(height: 140, borderRadius: 20),
+    return const [
+      Skeleton(height: 188, borderRadius: 24),
+      SizedBox(height: 14),
+      Skeleton(height: 162, borderRadius: 20),
+      SizedBox(height: 14),
+      Skeleton(height: 195, borderRadius: 20),
+      SizedBox(height: 14),
+      Skeleton(height: 135, borderRadius: 20),
     ];
   }
 }

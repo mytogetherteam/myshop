@@ -2900,7 +2900,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                           ),
                           Text(
                             t?.translate('kitchen_prep_schedule_subtitle') ??
-                                'Lalamove fee locked • Rider arrives when boxed',
+                                'Delivery fee locked • Rider arrives when boxed',
                             style: GoogleFonts.poppins(
                               fontSize: 12,
                               color: isDark
@@ -2931,8 +2931,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       Expanded(
                         child: Text(
                           chosen >= 30
-                              ? 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nLalamove Schedule Call (30+ mins) — locks delivery fee upfront.'
-                              : 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nNormal Rider Call (<30 mins) — calls regular Lalamove rider when almost ready.',
+                              ? 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nScheduled Rider Call (30+ mins) — locks delivery fee upfront.'
+                              : 'Estimated Rider Pickup: ~$timeStr ($chosen mins)\nNormal Rider Call (<30 mins) — calls regular delivery rider when almost ready.',
                           style: GoogleFonts.poppins(
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
@@ -3294,7 +3294,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           ],
         ),
         content: Text(
-          'Customer delivery GPS map pin is missing or invalid. Lalamove courier cannot route to this destination.\n\nTo protect your shop from wasted food & rider fees, you can cancel this order or contact the customer.',
+          'Customer delivery GPS map pin is missing or invalid. Delivery courier cannot route to this destination.\n\nTo protect your shop from wasted food & rider fees, you can cancel this order or contact the customer.',
           style: GoogleFonts.poppins(fontSize: 13, color: const Color(0xFF64748B), height: 1.4),
         ),
         actions: [
@@ -3357,7 +3357,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             ],
           ),
           content: const Text(
-            'A Lalamove rider has already been dispatched for this order.\n\n'
+            'A delivery rider has already been dispatched for this order.\n\n'
             'Canceling now will incur a ฿30 cancellation fee charged to your shop, '
             'and the customer will receive a 100% total full refund.\n\n'
             'Are you sure you want to proceed?',
@@ -4350,10 +4350,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
             : 'Boost Rider Matching (+Tip)';
 
     final dialogMsg = isBurmese
-        ? 'Lalamove Rider ထံသို့ ฿$tipAmount အပိုဆုကြေးပေးမည် သေချာပါသလား?\n\n• မိုးရွာချိန် သို့မဟုတ် ရုံးဆင်းချိန်များတွင် Rider အမြန်ဆုံး ရရှိစေပါသည်\n• အနီးနားရှိ Rider များထံ ဦးစားပေး အချက်ပြပါသည်\n• နေ့စဉ်ရောင်းရငွေ စာရင်းရှင်းတမ်းမှ နုတ်ယူရှင်းတမ်းထုတ်ပါမည်: ฿$tipAmount'
+        ? 'Delivery Rider ထံသို့ ฿$tipAmount အပိုဆုကြေးပေးမည် သေချာပါသလား?\n\n• မိုးရွာချိန် သို့မဟုတ် ရုံးဆင်းချိန်များတွင် Rider အမြန်ဆုံး ရရှိစေပါသည်\n• အနီးနားရှိ Rider များထံ ဦးစားပေး အချက်ပြပါသည်\n• နေ့စဉ်ရောင်းရငွေ စာရင်းရှင်းတမ်းမှ နုတ်ယူရှင်းတမ်းထုတ်ပါမည်: ฿$tipAmount'
         : isThai
-            ? 'ต้องการเพิ่มทิป ฿$tipAmount ให้ไรเดอร์ Lalamove หรือไม่?\n\n• ช่วยให้ไรเดอร์รับงานทันทีในช่วงฝนตกหรือชั่วโมงเร่งด่วน\n• ระบบจะแจ้งเตือนงานด่วนพิเศษไปยังไรเดอร์บริเวณใกล้เคียง\n• หักออกจากยอดตัดจ่ายประจำวันของร้านค้า: ฿$tipAmount'
-            : 'Add ฿$tipAmount priority tip for Lalamove Rider?\n\n• Speeds up matching during rain, peak hours, or high demand\n• Broadcasted with high priority to nearby drivers\n• Deducted from daily merchant settlement: ฿$tipAmount';
+            ? 'ต้องการเพิ่มทิป ฿$tipAmount ให้ไรเดอร์หรือไม่?\n\n• ช่วยให้ไรเดอร์รับงานทันทีในช่วงฝนตกหรือชั่วโมงเร่งด่วน\n• ระบบจะแจ้งเตือนงานด่วนพิเศษไปยังไรเดอร์บริเวณใกล้เคียง\n• หักออกจากยอดตัดจ่ายประจำวันของร้านค้า: ฿$tipAmount'
+            : 'Add ฿$tipAmount priority tip for Delivery Rider?\n\n• Speeds up matching during rain, peak hours, or high demand\n• Broadcasted with high priority to nearby drivers\n• Deducted from daily merchant settlement: ฿$tipAmount';
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -4683,16 +4683,16 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           final isThai = Localizations.localeOf(context).languageCode == 'th';
           final toastMsg = isImmediateNormalCall
               ? (isBurmese
-                  ? '🛵 Lalamove Normal Rider ချက်ချင်း ခေါ်ပြီးပါပြီ!'
+                  ? '🛵 Normal Rider ချက်ချင်း ခေါ်ပြီးပါပြီ!'
                   : isThai
-                      ? '🛵 เรียกไรเดอร์ Lalamove ปกติทันทีแล้ว!'
-                      : '🛵 Normal Lalamove rider requested immediately!')
+                      ? '🛵 เรียกไรเดอร์ปกติทันทีแล้ว!'
+                      : '🛵 Normal delivery rider requested immediately!')
               : mode == 'LALAMOVE_NATIVE'
               ? (isBurmese
-                  ? '🛵 Lalamove Rider ကို $pickupClock အတွက် ကြိုတင်ချိန်းပြီးပါပြီ! (Fee Locked)'
+                  ? '🛵 Delivery Rider ကို $pickupClock အတွက် ကြိုတင်ချိန်းပြီးပါပြီ! (Fee Locked)'
                   : isThai
-                      ? '🛵 นัดหมายไรเดอร์ Lalamove เวลา $pickupClock เรียบร้อยแล้ว!'
-                      : '🛵 Lalamove Rider scheduled for $pickupClock! Fee locked.')
+                      ? '🛵 นัดหมายไรเดอร์เวลา $pickupClock เรียบร้อยแล้ว!'
+                      : '🛵 Delivery Rider scheduled for $pickupClock! Fee locked.')
               : (isBurmese
                   ? '🕒 $pickupClock အတွက် Auto-Dispatch ချိန်းပြီးပါပြီ! ဟင်းပြီးခါနီး Normal Rider အလိုအလျောက် ခေါ်ပေးပါမယ်'
                   : isThai
@@ -4708,7 +4708,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       } else {
         if (mounted) {
           final errorMsg =
-              res['message']?.toString() ?? 'Failed to schedule Lalamove rider.';
+              res['message']?.toString() ?? 'Failed to schedule delivery rider.';
           AppDialog.showToast(context, errorMsg, isError: true);
         }
       }
@@ -4818,7 +4818,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     Row(
                       children: [
                         Text(
-                          'Lalamove Express',
+                          'Express Delivery',
                           style: GoogleFonts.poppins(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,
@@ -4881,9 +4881,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     child: Text(
                       _currentOrder.status == 'COOKING'
                           ? (_currentOrder.scheduledDispatchAt != null
-                              ? '🛵 Lalamove Rider Scheduled for ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)} — Fee locked!'
-                              : '🛵 Lalamove Rider Scheduled (${_currentOrder.waitingTimeMinutes > 0 ? _currentOrder.waitingTimeMinutes : 20}m prep). Fee locked!')
-                          : 'Lalamove rider active & dispatched (See live tracking card above)',
+                              ? '🛵 Delivery Rider Scheduled for ${_formatDateTimeClock(_currentOrder.scheduledDispatchAt!)} — Fee locked!'
+                              : '🛵 Delivery Rider Scheduled (${_currentOrder.waitingTimeMinutes > 0 ? _currentOrder.waitingTimeMinutes : 20}m prep). Fee locked!')
+                          : 'Delivery rider active & dispatched (See live tracking card above)',
                       style: GoogleFonts.poppins(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -5016,10 +5016,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   const SizedBox(height: 4),
                   Text(
                     isBurmese
-                        ? 'ဟင်းပြီးခါနီး ၅ မိနစ်အလိုတွင် Lalamove Rider ကို အလိုအလျောက် ခေါ်ပေးပါမည်။ ဟင်းစောပြီးသွားပါက အခုချက်ချင်း ခေါ်နိုင်ပါသည်။'
+                        ? 'ဟင်းပြီးခါနီး ၅ မိနစ်အလိုတွင် Delivery Rider ကို အလိုအလျောက် ခေါ်ပေးပါမည်။ ဟင်းစောပြီးသွားပါက အခုချက်ချင်း ခေါ်နိုင်ပါသည်။'
                         : isThai
-                            ? 'ระบบจะเรียกไรเดอร์ Lalamove อัตโนมัติก่อนเวลารับประมาณ 5 นาที หากอาหารเสร็จเร็วสามารถกดเรียกทันทีได้'
-                            : 'Lalamove rider will be requested automatically ~5 mins before pickup. Food ready early? Dispatch right now.',
+                            ? 'ระบบจะเรียกไรเดอร์อัตโนมัติก่อนเวลารับประมาณ 5 นาที หากอาหารเสร็จเร็วสามารถกดเรียกทันทีได้'
+                            : 'Delivery rider will be requested automatically ~5 mins before pickup. Food ready early? Dispatch right now.',
                     style: GoogleFonts.poppins(
                       fontSize: 11,
                       color: isDark ? Colors.grey[300] : Colors.grey[700],
@@ -5206,10 +5206,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       child: Text(
                         _selectedScheduleMinutes >= 30
                             ? (isBurmese
-                                ? '🛵 ${_formatScheduledPickupClock(_selectedScheduleMinutes)} အတွက် Lalamove Schedule Call တင်ပေးပါမည် (30+ mins — Fee ချက်ချင်း lock ဖြစ်မည်)'
+                                ? '🛵 ${_formatScheduledPickupClock(_selectedScheduleMinutes)} အတွက် Rider Schedule Call တင်ပေးပါမည် (30+ mins — Fee ချက်ချင်း lock ဖြစ်မည်)'
                                 : isThai
-                                    ? '🛵 นัดหมายผ่าน Lalamove โดยตรงเวลา ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ นาที ล็อกค่าส่งทันที)'
-                                    : '🛵 Lalamove Schedule Call for ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ mins — fee locked immediately)')
+                                    ? '🛵 นัดหมายไรเดอร์ล่วงหน้าเวลา ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ นาที ล็อกค่าส่งทันที)'
+                                    : '🛵 Scheduled Rider Call for ${_formatScheduledPickupClock(_selectedScheduleMinutes)} (30+ mins — fee locked immediately)')
                             : _selectedScheduleMinutes <= 5
                                 ? (isBurmese
                                     ? '🛵 ၅ မိနစ်အတွင်း ပြီးမည်ဖြစ်၍ Normal Rider ချက်ချင်း ခေါ်ပေးပါမည်'
@@ -5256,7 +5256,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                 if (mounted) {
                                   AppDialog.showToast(
                                     context,
-                                    'Lalamove rider requested! Live tracking active.',
+                                    'Delivery rider requested! Live tracking active.',
                                     isError: false,
                                   );
                                 }
@@ -5266,7 +5266,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                 }
                               } else {
                                 if (mounted) {
-                                  final errorMsg = res['message']?.toString() ?? 'Failed to dispatch Lalamove.';
+                                  final errorMsg = res['message']?.toString() ?? 'Failed to dispatch rider.';
                                   AppDialog.showToast(
                                     context,
                                     errorMsg,
@@ -5313,15 +5313,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     Text(
                       _isDispatchingLalamove
                           ? (_scheduleRiderEnabled
-                              ? 'Scheduling Lalamove...'
-                              : 'Requesting Lalamove...')
+                              ? 'Scheduling Rider...'
+                              : 'Requesting Rider...')
                           : (_scheduleRiderEnabled
                               ? (_selectedScheduleMinutes >= 30
                                   ? 'Schedule Rider (${_formatScheduledPickupClock(_selectedScheduleMinutes)}) 🕒'
                                   : _selectedScheduleMinutes <= 5
                                       ? 'Call Normal Rider Now 🛵'
                                       : 'Auto-Call Rider (${_formatScheduledPickupClock(_selectedScheduleMinutes)}) 🛵')
-                              : 'Request Lalamove Rider 🛵'),
+                              : 'Request Delivery Rider 🛵'),
                       style: GoogleFonts.poppins(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -5412,7 +5412,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         ? 'Finding nearby courier...'
         : (_currentOrder.riderName?.trim().isNotEmpty == true
             ? _currentOrder.riderName!
-            : (isLalamove ? 'Lalamove Rider 🛵' : (rider?.name ?? 'Assigning Rider...')));
+            : (isLalamove ? 'Delivery Rider 🛵' : (rider?.name ?? 'Assigning Rider...')));
     final phone = isSearchingRider
         ? null
         : ((_currentOrder.riderPhone?.trim().isNotEmpty == true)
@@ -5522,7 +5522,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                       const Icon(PhosphorIconsFill.moped, color: Colors.white, size: 12),
                       const SizedBox(width: 4),
                       Text(
-                        isLalamove ? 'Lalamove' : 'Shop Rider',
+                        isLalamove ? 'Express Rider' : 'Shop Rider',
                         style: GoogleFonts.poppins(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
@@ -5714,7 +5714,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                   child: Text(
                                     (vehicleNo != null && vehicleNo.trim().isNotEmpty)
                                         ? vehicleNo.trim()
-                                        : (isLalamove ? 'LALAMOVE-TH' : 'SHOP RIDER'),
+                                        : (isLalamove ? 'EXPRESS RIDER' : 'SHOP RIDER'),
                                     style: GoogleFonts.poppins(
                                       fontSize: 10,
                                       fontWeight: FontWeight.w800,
@@ -7098,9 +7098,23 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     }
 
     isCancelable = _isOrderCancelable(_currentOrder.status);
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool showReviseButton = _currentOrder.status == 'AWAITING_APPROVAL' &&
+        !_currentOrder.isOmisePayment &&
+        !_currentOrder.isCodPayment;
+    final Color secondaryBg =
+        isDark ? const Color(0xFF4C0519) : const Color(0xFFFFF1F2);
+    final Color secondaryBorder = isDark
+        ? AppColors.primary.withValues(alpha: 0.35)
+        : AppColors.primary.withValues(alpha: 0.20);
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        14,
+        20,
+        MediaQuery.of(context).padding.bottom + 16,
+      ),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         border: Border(
@@ -7113,90 +7127,98 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           Row(
             children: [
               if (isCancelable) ...[
-                SizedBox(
-                  width: 96,
-                  child: PrimaryGradientButton(
-                    onPressed: _isUpdating ? null : _handleCancelOrder,
-                    height: 48,
-                    borderRadius: 12,
-                    gradient: LinearGradient(
-                      colors: [
-                        Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF4C0519)
-                            : (Theme.of(context).brightness == Brightness.dark
-                                  ? const Color(0xFF4C0519)
-                                  : (Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF4C0519)
-                                        : const Color(0xFFFFF1F2))),
-                        Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF4C0519)
-                            : (Theme.of(context).brightness == Brightness.dark
-                                  ? const Color(0xFF4C0519)
-                                  : (Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF4C0519)
-                                        : const Color(0xFFFFF1F2))),
-                      ],
-                    ),
-                    child: Center(
-                      child: GradientText(
-                        t?.translate('cancel') ?? 'Cancel',
-                        style: GoogleFonts.poppins(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(width: 10),
-              ],
-              if (_currentOrder.status == 'AWAITING_APPROVAL' &&
-                  !_currentOrder.isOmisePayment &&
-                  !_currentOrder.isCodPayment) ...[
                 Expanded(
-                  child: PrimaryGradientButton(
-                    onPressed: _isUpdating ? null : _handleRequestSlip,
+                  flex: showReviseButton ? 3 : 4,
+                  child: Container(
                     height: 54,
-                    gradient: LinearGradient(
-                      colors: [
-                        Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF4C0519)
-                            : (Theme.of(context).brightness == Brightness.dark
-                                  ? const Color(0xFF4C0519)
-                                  : (Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF4C0519)
-                                        : const Color(0xFFFFF1F2))),
-                        Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF4C0519)
-                            : (Theme.of(context).brightness == Brightness.dark
-                                  ? const Color(0xFF4C0519)
-                                  : (Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF4C0519)
-                                        : const Color(0xFFFFF1F2))),
-                      ],
+                    decoration: BoxDecoration(
+                      color: secondaryBg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: secondaryBorder, width: 1),
                     ),
-                    child: Center(
-                      child: GradientText(
-                        'Revise',
-                        style: GoogleFonts.poppins(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: _isUpdating
+                            ? null
+                            : () {
+                                HapticFeedback.lightImpact();
+                                _handleCancelOrder();
+                              },
+                        borderRadius: BorderRadius.circular(14),
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: GradientText(
+                                t?.translate('cancel') ?? 'Cancel',
+                                maxLines: 1,
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.poppins(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-                SizedBox(width: 12),
+                const SizedBox(width: 10),
+              ],
+              if (showReviseButton) ...[
+                Expanded(
+                  flex: 3,
+                  child: Container(
+                    height: 54,
+                    decoration: BoxDecoration(
+                      color: secondaryBg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: secondaryBorder, width: 1),
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: _isUpdating
+                            ? null
+                            : () {
+                                HapticFeedback.lightImpact();
+                                _handleRequestSlip();
+                              },
+                        borderRadius: BorderRadius.circular(14),
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: GradientText(
+                                'Revise',
+                                maxLines: 1,
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.poppins(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
               ],
               Expanded(
+                flex: showReviseButton ? 5 : 7,
                 child: PrimaryGradientButton(
                   onPressed: onPressed,
                   isLoading: _isUpdating,
                   height: 54,
+                  borderRadius: 14,
                   child: (_currentOrder.status == 'PAYMENT_SLIP_REQUESTED')
                       ? AnimatedEllipsisText(
                           text: mainButtonText,
@@ -7208,17 +7230,19 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                 : Colors.white,
                           ),
                         )
-                      : Text(
-                          mainButtonText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: GoogleFonts.poppins(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 14,
-                            color: (onPressed == null || _isUpdating)
-                                ? Colors.white.withValues(alpha: 0.6)
-                                : Colors.white,
+                      : FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            mainButtonText,
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.poppins(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14.5,
+                              color: (onPressed == null || _isUpdating)
+                                  ? Colors.white.withValues(alpha: 0.6)
+                                  : Colors.white,
+                            ),
                           ),
                         ),
                 ),
@@ -7884,7 +7908,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                           children: [
                             Flexible(
                               child: Text(
-                                t?.translate('lalamove_express_delivery') ?? 'Lalamove Express Delivery',
+                                t?.translate('lalamove_express_delivery') ?? 'Express Delivery',
                                 style: GoogleFonts.poppins(
                                   fontSize: 14,
                                   fontWeight: FontWeight.bold,
@@ -7966,7 +7990,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                     Text(
                       _currentOrder.deliveryFee > 0
                           ? '฿${_currentOrder.deliveryFee.toStringAsFixed(0)}'
-                          : 'Auto-Quoted (Lalamove)',
+                          : 'Auto-Quoted',
                       style: GoogleFonts.poppins(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
@@ -8098,7 +8122,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    t?.translate('delivery_fee') ?? 'Delivery Fee (Lalamove)',
+                    t?.translate('delivery_fee') ?? 'Delivery Fee',
                     style: GoogleFonts.poppins(fontSize: 13, color: theme.textTheme.bodyMedium?.color),
                   ),
                   Text(
@@ -8173,7 +8197,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                   Expanded(
                     child: Text(
                       _currentOrder.isCodPayment
-                          ? 'Cash on Delivery (COD): Lalamove rider pays food cash at counter and collects cash from customer.'
+                          ? 'Cash on Delivery (COD): Delivery rider pays food cash at counter and collects cash from customer.'
                           : _currentOrder.isCompanySlipPayment
                               ? 'Digital checkout amount locked. Auto-verified by MyTogether via Bank QR / PromptPay.'
                               : 'Digital checkout amount locked. Direct payment via PromptPay / TrueMoney.',
@@ -9444,7 +9468,7 @@ Widget _buildConfirmationForm() {
         if (mounted) {
           AppDialog.showToast(
             context,
-            'Order ready! Finding nearby Lalamove rider...',
+            'Order ready! Finding nearby rider...',
             isError: false,
           );
         }
@@ -11660,7 +11684,7 @@ Widget _buildConfirmationForm() {
         if (mounted) {
           AppDialog.showToast(
             context,
-            'Lalamove rider requested! Live tracking active.',
+            'Delivery rider requested! Live tracking active.',
             isError: false,
           );
         }
@@ -11671,7 +11695,7 @@ Widget _buildConfirmationForm() {
       } else {
         if (mounted) {
           final errorMsg =
-              res['message']?.toString() ?? 'Failed to dispatch Lalamove.';
+              res['message']?.toString() ?? 'Failed to dispatch rider.';
           AppDialog.showToast(context, errorMsg, isError: true);
         }
       }

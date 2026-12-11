@@ -727,7 +727,7 @@ class _DailySettlementLedgerScreenState
           _buildLedgerRow(
             icon: PhosphorIconsFill.moped,
             iconColor: AppColors.secondary,
-            title: _tr(t, 'less_lalamove_delivery', 'Less: Lalamove Delivery Fee'),
+            title: _tr(t, 'less_lalamove_delivery', 'Less: Delivery Fee'),
             amountStr: delivery > 0
                 ? '-${_formatCurrency(delivery, currency)}'
                 : '${currency}0.00',

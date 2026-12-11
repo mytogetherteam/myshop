@@ -2241,7 +2241,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     required String? driverPhone,
   }) {
     final cleanName = driverName.replaceAll('🛵', '').trim();
-    final fallbackDriverLabel = _safeTranslate('lalamove_driver', 'Lalamove Driver');
+    final fallbackDriverLabel = _safeTranslate('lalamove_driver', 'Delivery Driver');
     final displayName = cleanName.isNotEmpty ? cleanName : fallbackDriverLabel;
     final plate = _resolvedVehiclePlate;
     final hasPhone = driverPhone != null && driverPhone.trim().isNotEmpty;
@@ -3210,7 +3210,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Simulated fallback (${_currentOrder.lalamoveOrderId}) — server Lalamove API keys not active in Partner Portal.',
+                        'Simulated fallback (${_currentOrder.lalamoveOrderId}) — server delivery API keys not active in Partner Portal.',
                         style: GoogleFonts.poppins(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -3483,7 +3483,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     );
     final dialogMsg = _safeTranslate(
       'boost_dialog_body',
-      'Add ฿{amount} priority tip for Lalamove Driver?\n\n• Speeds up matching during rain, peak hours, or high demand\n• Broadcasted with high priority to nearby drivers\n• Deducted from daily merchant settlement: ฿{amount}',
+      'Add ฿{amount} priority tip for Delivery Driver?\n\n• Speeds up matching during rain, peak hours, or high demand\n• Broadcasted with high priority to nearby drivers\n• Deducted from daily merchant settlement: ฿{amount}',
     ).replaceAll('{amount}', '$tipAmount');
 
     final confirmed = await showDialog<bool>(
@@ -3616,7 +3616,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     final isArrived = _lifecycleState == LalamoveLifecycleState.arrived;
     final driverName = _driverName ??
         _currentOrder.riderName ??
-        _safeTranslate('lalamove_driver', 'Lalamove Driver');
+        _safeTranslate('lalamove_driver', 'Delivery Driver');
     final driverPhone = _driverPhone ?? _currentOrder.riderPhone;
     final shortOrderNo = _formatShortOrderNo(_pickupCode);
 
@@ -4019,7 +4019,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      'Lalamove စည်းကမ်းချက်အရ စောင့်ဆိုင်းချိန် $_riderWaitFineMinutes မိနစ်ကျော်လွန်၍ Rider မှ အော်ဒါပယ်ဖျက် (Cancel) သွားပါက ဆိုင်ရှင်ဘက်မှ ဒဏ်ကြေး ฿$_riderWaitFineThb သတ်မှတ်ခံရမည် ဖြစ်ပါသည်။',
+                                      'ပို့ဆောင်ရေး စည်းကမ်းချက်အရ စောင့်ဆိုင်းချိန် $_riderWaitFineMinutes မိနစ်ကျော်လွန်၍ Rider မှ အော်ဒါပယ်ဖျက် (Cancel) သွားပါက ဆိုင်ရှင်ဘက်မှ ဒဏ်ကြေး ฿$_riderWaitFineThb သတ်မှတ်ခံရမည် ဖြစ်ပါသည်။',
                                       style: GoogleFonts.poppins(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w600,
@@ -4266,8 +4266,8 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                             const SizedBox(height: 12),
                             Text(
                               _isLalamoveDispatchLocked
-                                  ? 'မပေးချေရသေးသော ဒဏ်ကြေး $_maxUnpaidPenaltyStrikes ကြိမ် ပြည့်သွားပါသဖြင့် Lalamove ခေါ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ Admin ထံ ဆက်သွယ်ပါ သို့မဟုတ် ဆိုင်ပိုင် Rider ဖြင့် ပို့ဆောင်ပါ။'
-                                  : 'နောက်အော်ဒါများတွင် အစားအသောက် ချက်ပြုတ်ပြီးစီးမှသာ Lalamove ခေါ်ယူပေးပါရန်။ ($_maxUnpaidPenaltyStrikes ကြိမ်ပြည့်ပါက Lalamove ခေါ်ယူခွင့် ယာယီပိတ်သိမ်းခံရပါမည်)',
+                                  ? 'မပေးချေရသေးသော ဒဏ်ကြေး $_maxUnpaidPenaltyStrikes ကြိမ် ပြည့်သွားပါသဖြင့် Rider ခေါ်ယူခွင့် ယာယီပိတ်ထားပါသည်။ Admin ထံ ဆက်သွယ်ပါ သို့မဟုတ် ဆိုင်ပိုင် Rider ဖြင့် ပို့ဆောင်ပါ။'
+                                  : 'နောက်အော်ဒါများတွင် အစားအသောက် ချက်ပြုတ်ပြီးစီးမှသာ Rider ခေါ်ယူပေးပါရန်။ ($_maxUnpaidPenaltyStrikes ကြိမ်ပြည့်ပါက Rider ခေါ်ယူခွင့် ယာယီပိတ်သိမ်းခံရပါမည်)',
                               textAlign: TextAlign.center,
                               style: GoogleFonts.poppins(
                                 fontSize: 11.5,
@@ -4340,7 +4340,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
   Widget _buildGrabDeliveringView(bool isDark) {
     final driverName = _driverName ??
         _currentOrder.riderName ??
-        _safeTranslate('lalamove_driver', 'Lalamove Driver');
+        _safeTranslate('lalamove_driver', 'Delivery Driver');
     final driverPhone = _driverPhone ?? _currentOrder.riderPhone;
 
     return Column(
@@ -4396,7 +4396,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         content: Text(
           _safeTranslate(
             'stop_searching_desc',
-            'Are you sure you want to stop searching for a Lalamove driver? The driver search will be cancelled.',
+            'Are you sure you want to stop searching for a driver? The driver search will be cancelled.',
           ),
           style: GoogleFonts.poppins(
             fontSize: 13,
@@ -4494,7 +4494,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
     if (mounted) {
       AppDialog.showToast(
         context,
-        _safeTranslate('driver_search_cancelled_toast', 'Driver search cancelled with Lalamove'),
+        _safeTranslate('driver_search_cancelled_toast', 'Driver search cancelled'),
         isError: false,
       );
     }
@@ -4536,7 +4536,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         if (mounted) {
           AppDialog.showToast(
             context,
-            _safeTranslate('searching_lalamove_driver', 'Searching for Lalamove driver...'),
+            _safeTranslate('searching_lalamove_driver', 'Searching for driver...'),
             isError: false,
           );
           await _pollOrderDetails(silent: true);
@@ -4549,7 +4549,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         AppDialog.showToast(
           context,
           res['message']?.toString() ??
-              _safeTranslate('failed_dispatch_driver', 'Failed to dispatch Lalamove driver'),
+              _safeTranslate('failed_dispatch_driver', 'Failed to dispatch driver'),
           isError: true,
         );
       }
@@ -4561,7 +4561,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         _syncMapStateToWebView();
         AppDialog.showToast(
           context,
-          'Could not connect to Lalamove service. Please try again.',
+          'Could not connect to delivery service. Please try again.',
           isError: true,
         );
       }
@@ -4629,17 +4629,17 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'stop_searching_title':
           return 'ရှာဖွေမှု ရပ်တန့်မည်လား?';
         case 'stop_searching_desc':
-          return 'Lalamove Driver ရှာဖွေမှုကို ရပ်တန့်မည်မှာ သေချာပါသလား? Driver ရှာဖွေမှု ပယ်ဖျက်ခံရပါမည်။';
+          return 'Driver ရှာဖွေမှုကို ရပ်တန့်မည်မှာ သေချာပါသလား? Driver ရှာဖွေမှု ပယ်ဖျက်ခံရပါမည်။';
         case 'keep_searching':
           return 'ဆက်လက်ရှာဖွေမည်';
         case 'stop_search':
           return 'ရှာဖွေမှု ရပ်မည်';
         case 'driver_search_cancelled_toast':
-          return 'Lalamove Driver ရှာဖွေမှု ပယ်ဖျက်ပြီးပါပြီ';
+          return 'Driver ရှာဖွေမှု ပယ်ဖျက်ပြီးပါပြီ';
         case 'searching_lalamove_driver':
-          return 'Lalamove Driver ရှာဖွေနေပါသည်...';
+          return 'Driver ရှာဖွေနေပါသည်...';
         case 'failed_dispatch_driver':
-          return 'Lalamove Driver ခေါ်ယူမှု မအောင်မြင်ပါ';
+          return 'Driver ခေါ်ယူမှု မအောင်မြင်ပါ';
         case 'driver_search_cancelled_title':
           return 'Driver ရှာဖွေမှု ပယ်ဖျက်ပြီးပါပြီ';
         case 'driver_search_cancelled_desc':
@@ -4649,7 +4649,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'shop_driver':
           return 'ဆိုင်ဝန်ထမ်း';
         case 'lalamove_driver':
-          return 'Lalamove Driver';
+          return 'Delivery Driver';
         case 'order_no_label':
           return 'အော်ဒါနံပါတ်: ';
         case 'customer_label':
@@ -4667,7 +4667,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'boost_dialog_title':
           return 'Driver အပိုဆုကြေး (Tip) ထည့်မည်';
         case 'boost_dialog_body':
-          return 'Lalamove Driver ထံသို့ ฿{amount} အပိုဆုကြေးပေးမည် သေချာပါသလား?\n\n• မိုးရွာချိန် သို့မဟုတ် ရုံးဆင်းချိန်များတွင် Driver အမြန်ဆုံး ရရှိစေပါသည်\n• အနီးနားရှိ Driver များထံ ဦးစားပေး အချက်ပြပါသည်\n• နေ့စဉ်ရောင်းရငွေ စာရင်းရှင်းတမ်းမှ နုတ်ယူရှင်းတမ်းထုတ်ပါမည်: ฿{amount}';
+          return 'Delivery Driver ထံသို့ ฿{amount} အပိုဆုကြေးပေးမည် သေချာပါသလား?\n\n• မိုးရွာချိန် သို့မဟုတ် ရုံးဆင်းချိန်များတွင် Driver အမြန်ဆုံး ရရှိစေပါသည်\n• အနီးနားရှိ Driver များထံ ဦးစားပေး အချက်ပြပါသည်\n• နေ့စဉ်ရောင်းရငွေ စာရင်းရှင်းတမ်းမှ နုတ်ယူရှင်းတမ်းထုတ်ပါမည်: ฿{amount}';
         case 'boost_tip_success':
           return 'Driver အပိုဆုကြေး ฿{amount} ထည့်ပြီးပါပြီ! (High Priority Matching)';
         case 'previous_driver_cancelled_retrying':
@@ -4729,17 +4729,17 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'stop_searching_title':
           return 'หยุดการค้นหาหรือไม่?';
         case 'stop_searching_desc':
-          return 'คุณแน่ใจหรือไม่ว่าต้องการหยุดค้นหาคนขับ Lalamove? ระบบจะยกเลิกการค้นหาคนขับ';
+          return 'คุณแน่ใจหรือไม่ว่าต้องการหยุดค้นหาคนขับ? ระบบจะยกเลิกการค้นหาคนขับ';
         case 'keep_searching':
           return 'ค้นหาต่อไป';
         case 'stop_search':
           return 'หยุดค้นหา';
         case 'driver_search_cancelled_toast':
-          return 'ยกเลิกการค้นหาคนขับกับ Lalamove แล้ว';
+          return 'ยกเลิกการค้นหาคนขับแล้ว';
         case 'searching_lalamove_driver':
-          return 'กำลังค้นหาคนขับ Lalamove...';
+          return 'กำลังค้นหาคนขับ...';
         case 'failed_dispatch_driver':
-          return 'เรียกคนขับ Lalamove ไม่สำเร็จ';
+          return 'เรียกคนขับไม่สำเร็จ';
         case 'driver_search_cancelled_title':
           return 'ยกเลิกการค้นหาคนขับแล้ว';
         case 'driver_search_cancelled_desc':
@@ -4749,7 +4749,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'shop_driver':
           return 'คนขับของร้าน';
         case 'lalamove_driver':
-          return 'คนขับ Lalamove';
+          return 'คนขับจัดส่ง';
         case 'order_no_label':
           return 'หมายเลขออเดอร์: ';
         case 'customer_label':
@@ -4767,7 +4767,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         case 'boost_dialog_title':
           return 'เพิ่มทิปคนขับ (เร่งหาคนขับ)';
         case 'boost_dialog_body':
-          return 'ต้องการเพิ่มทิป ฿{amount} ให้คนขับ Lalamove หรือไม่?\n\n• ช่วยให้คนขับรับงานทันทีในช่วงฝนตกหรือชั่วโมงเร่งด่วน\n• ระบบจะแจ้งเตือนงานด่วนพิเศษไปยังคนขับบริเวณใกล้เคียง\n• หักออกจากยอดตัดจ่ายประจำวันของร้านค้า: ฿{amount}';
+          return 'ต้องการเพิ่มทิป ฿{amount} ให้คนขับหรือไม่?\n\n• ช่วยให้คนขับรับงานทันทีในช่วงฝนตกหรือชั่วโมงเร่งด่วน\n• ระบบจะแจ้งเตือนงานด่วนพิเศษไปยังคนขับบริเวณใกล้เคียง\n• หักออกจากยอดตัดจ่ายประจำวันของร้านค้า: ฿{amount}';
         case 'boost_tip_success':
           return 'เพิ่มทิป ฿{amount} สำเร็จ! เร่งค้นหาคนขับเป็นพิเศษ';
         case 'previous_driver_cancelled_retrying':
@@ -4800,7 +4800,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
         : (_currentOrder.customerAddress ?? '');
     final driverName = _driverName ??
         _currentOrder.riderName ??
-        _safeTranslate('lalamove_driver', 'Lalamove Driver');
+        _safeTranslate('lalamove_driver', 'Delivery Driver');
     final cleanDriverName = driverName.replaceAll('🛵', '').trim();
     final vehiclePlate = _driverPlate ?? ((_currentOrder.vehicleNo != null && _currentOrder.vehicleNo!.trim().isNotEmpty)
         ? _currentOrder.vehicleNo!.trim()
@@ -5169,7 +5169,7 @@ class _LiveDeliveryTrackingScreenState extends State<LiveDeliveryTrackingScreen>
                                           child: Text(
                                             cleanDriverName.isNotEmpty
                                                 ? '$cleanDriverName 🛵'
-                                                : '${_safeTranslate('lalamove_driver', 'Lalamove Driver')} 🛵',
+                                                : '${_safeTranslate('lalamove_driver', 'Delivery Driver')} 🛵',
                                             style: GoogleFonts.poppins(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w700,

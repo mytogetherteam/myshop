@@ -160,7 +160,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
     return _tr(
       context,
       'delivery_rules_default_policy_title',
-      'Lalamove Delivery Rules & Penalty Policy',
+      'Delivery Rules & Penalty Policy',
     );
   }
 
@@ -172,7 +172,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
     return _tr(
       context,
       'delivery_rules_default_policy_notes',
-      'Dispatch Lalamove only when food is cooked and ready for packaging within 3 minutes. If a rider arrives at your store, waits beyond the maximum free waiting time, and cancels the delivery, a late-waiting penalty fine will be issued.',
+      'Dispatch a rider only when food is cooked and ready for packaging within 3 minutes. If a rider arrives at your store, waits beyond the maximum free waiting time, and cancels the delivery, a late-waiting penalty fine will be issued.',
     );
   }
 
@@ -343,12 +343,12 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
                               ? _tr(
                                   context,
                                   'delivery_rules_dispatch_locked',
-                                  'LALAMOVE DISPATCH LOCKED',
+                                  'RIDER DISPATCH LOCKED',
                                 )
                               : _tr(
                                   context,
                                   'delivery_rules_dispatch_active',
-                                  'LALAMOVE DISPATCH ACTIVE',
+                                  'RIDER DISPATCH ACTIVE',
                                 ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -663,7 +663,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
         'desc': _tr(
           context,
           'delivery_rules_rule1_desc',
-          'Once a Lalamove rider has waited at your store for {warnMins} minutes, the Shop App will automatically send an alert notification and open a countdown warning modal.',
+          'Once a rider has waited at your store for {warnMins} minutes, the Shop App will automatically send an alert notification and open a countdown warning modal.',
           {'warnMins': '$_riderWaitWarnMinutes'},
         ),
       },
@@ -683,7 +683,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
         'desc': _tr(
           context,
           'delivery_rules_rule2_desc',
-          'Food must be handed over within {fineMins} minutes after the rider arrives at your store. Only tap "Dispatch Lalamove" when the order is cooked and almost ready.',
+          'Food must be handed over within {fineMins} minutes after the rider arrives at your store. Only tap "Request Rider" when the order is cooked and almost ready.',
           {'fineMins': '$_riderWaitFineMinutes'},
         ),
       },
@@ -721,13 +721,13 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
         'title': _tr(
           context,
           'delivery_rules_rule4_title',
-          '4. Temporary Lalamove Lock ({maxStrikes}-Strike Rule)',
+          '4. Temporary Rider Dispatch Lock ({maxStrikes}-Strike Rule)',
           {'maxStrikes': '$_maxUnpaidPenaltyStrikes'},
         ),
         'desc': _tr(
           context,
           'delivery_rules_rule4_desc',
-          'If unpaid penalties reach {maxStrikes} strikes (total ฿{totalFineThb}), Lalamove dispatch will be temporarily locked until you settle the balance with Admin.',
+          'If unpaid penalties reach {maxStrikes} strikes (total ฿{totalFineThb}), rider dispatch will be temporarily locked until you settle the balance with Admin.',
           {
             'maxStrikes': '$_maxUnpaidPenaltyStrikes',
             'totalFineThb': '$totalFineThb',
@@ -774,7 +774,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
         'desc': _tr(
           context,
           'delivery_rules_rule6_desc',
-          'Orders must fit within Lalamove motorcycle box limits (20 kg / 40×40×40 cm / max 40 items). Always verify the order number and seal lids tightly before handing over to the rider.',
+          'Orders must fit within motorcycle delivery box limits (20 kg / 40×40×40 cm / max 40 items). Always verify the order number and seal lids tightly before handing over to the rider.',
         ),
       },
     ];
@@ -931,7 +931,7 @@ class _DeliveryRulesPolicyPageState extends State<DeliveryRulesPolicyPage> {
                   _tr(
                     context,
                     'delivery_rules_history_empty_desc',
-                    'Your store has maintained an excellent record following Lalamove rider waiting guidelines.',
+                    'Your store has maintained an excellent record following rider waiting guidelines.',
                   ),
                   textAlign: TextAlign.center,
                   style: GoogleFonts.poppins(

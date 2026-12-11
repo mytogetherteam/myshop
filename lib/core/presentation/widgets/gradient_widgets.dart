@@ -6,6 +6,8 @@ class GradientText extends StatelessWidget {
   final TextStyle? style;
   final LinearGradient gradient;
   final TextAlign? textAlign;
+  final int? maxLines;
+  final TextOverflow? overflow;
 
   const GradientText(
     this.text, {
@@ -13,6 +15,8 @@ class GradientText extends StatelessWidget {
     this.style,
     this.gradient = AppColors.primaryGradient,
     this.textAlign,
+    this.maxLines,
+    this.overflow,
   });
 
   @override
@@ -22,7 +26,13 @@ class GradientText extends StatelessWidget {
       shaderCallback: (bounds) => gradient.createShader(
         Rect.fromLTWH(0, 0, bounds.width, bounds.height),
       ),
-      child: Text(text, style: style, textAlign: textAlign),
+      child: Text(
+        text,
+        style: style,
+        textAlign: textAlign,
+        maxLines: maxLines,
+        overflow: overflow,
+      ),
     );
   }
 }

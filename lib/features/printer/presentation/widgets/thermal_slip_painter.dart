@@ -582,43 +582,52 @@ class ThermalSlipRasterizer {
     }
   }
 
-  /// Converts RGBA pixels to ESC/POS monochrome 1-bit raster bit image command (`GS v 0`)
+  /// Converts RGBA pixels to ESC/POS monochrome 1-bit raster bit image commands (`GS v 0`),
+  /// sliced into 256px vertical bands so both Wi-Fi and Bluetooth printers with smaller
+  /// receive buffers print long Myanmar/Thai receipts without garbling or dropping lines.
   static Uint8List _convertRgbaToEscPosRaster(Uint8List rgba, int width, int height) {
     final int widthBytes = (width + 7) ~/ 8;
     final int xL = widthBytes % 256;
     final int xH = widthBytes ~/ 256;
-    final int yL = height % 256;
-    final int yH = height ~/ 256;
+    const int maxBandHeight = 256;
 
     final BytesBuilder builder = BytesBuilder();
 
     // ESC @ (Initialize printer)
     builder.add([0x1B, 0x40]);
 
-    // GS v 0 0 xL xH yL yH (Print raster bit image, normal size)
-    builder.add([0x1D, 0x76, 0x30, 0x00, xL, xH, yL, yH]);
+    for (int bandStartY = 0; bandStartY < height; bandStartY += maxBandHeight) {
+      final int bandHeight = (bandStartY + maxBandHeight > height)
+          ? (height - bandStartY)
+          : maxBandHeight;
+      final int yL = bandHeight % 256;
+      final int yH = bandHeight ~/ 256;
 
-    // 1-bit monochrome data
-    final Uint8List rasterData = Uint8List(widthBytes * height);
-    for (int y = 0; y < height; y++) {
-      for (int x = 0; x < width; x++) {
-        final int rgbaIndex = (y * width + x) * 4;
-        final int r = rgba[rgbaIndex];
-        final int g = rgba[rgbaIndex + 1];
-        final int b = rgba[rgbaIndex + 2];
-        final int a = rgba[rgbaIndex + 3];
+      // GS v 0 0 xL xH yL yH (Print raster bit image, normal size)
+      builder.add([0x1D, 0x76, 0x30, 0x00, xL, xH, yL, yH]);
 
-        // If alpha is high and pixel is dark, turn bit ON (1 = Black, 0 = White)
-        final bool isBlack = (a > 128) && ((r * 0.299 + g * 0.587 + b * 0.114) < 175);
-        if (isBlack) {
-          final int byteIndex = (y * widthBytes) + (x ~/ 8);
-          final int bitPos = 7 - (x % 8);
-          rasterData[byteIndex] |= (1 << bitPos);
+      final Uint8List rasterData = Uint8List(widthBytes * bandHeight);
+      for (int localY = 0; localY < bandHeight; localY++) {
+        final int y = bandStartY + localY;
+        for (int x = 0; x < width; x++) {
+          final int rgbaIndex = (y * width + x) * 4;
+          final int r = rgba[rgbaIndex];
+          final int g = rgba[rgbaIndex + 1];
+          final int b = rgba[rgbaIndex + 2];
+          final int a = rgba[rgbaIndex + 3];
+
+          // If alpha is high and pixel is dark, turn bit ON (1 = Black, 0 = White)
+          final bool isBlack = (a > 128) && ((r * 0.299 + g * 0.587 + b * 0.114) < 175);
+          if (isBlack) {
+            final int byteIndex = (localY * widthBytes) + (x ~/ 8);
+            final int bitPos = 7 - (x % 8);
+            rasterData[byteIndex] |= (1 << bitPos);
+          }
         }
       }
-    }
 
-    builder.add(rasterData);
+      builder.add(rasterData);
+    }
 
     // ESC d 4 (Feed 4 lines)
     builder.add([0x1B, 0x64, 0x04]);

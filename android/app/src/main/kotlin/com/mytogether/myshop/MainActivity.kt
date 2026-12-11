@@ -1,17 +1,34 @@
 package com.mytogether.myshop
 
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.Executors
 
 class MainActivity: FlutterActivity() {
+    companion object {
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    }
+
+    private val btPrintExecutor = Executors.newSingleThreadExecutor()
     private val alertLock = Any()
     private var alertMediaPlayer: MediaPlayer? = null
     private var savedAlarmVol: Int? = null
@@ -274,9 +291,175 @@ class MainActivity: FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val btPrinterChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.mytogether/bluetooth_printer")
+        btPrinterChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBondedDevices" -> {
+                    if (!hasBluetoothConnectPermission()) {
+                        result.error("BT_PERMISSION_DENIED", "Bluetooth permission not granted.", null)
+                        return@setMethodCallHandler
+                    }
+                    val adapter = getBluetoothAdapter()
+                    if (adapter == null) {
+                        result.error("BT_UNAVAILABLE", "This device does not support Bluetooth.", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!adapter.isEnabled) {
+                        result.error("BT_DISABLED", "Bluetooth is turned OFF. Please enable Bluetooth.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        @Suppress("MissingPermission")
+                        val bonded = adapter.bondedDevices?.map { dev ->
+                            val majorClass = dev.bluetoothClass?.majorDeviceClass ?: 0
+                            mapOf(
+                                "name" to (dev.name ?: "Bluetooth Device"),
+                                "mac" to (dev.address ?: ""),
+                                "isPrinter" to (majorClass == BluetoothClass.Device.Major.IMAGING)
+                            )
+                        }?.sortedWith(
+                            compareByDescending<Map<String, Any>> { it["isPrinter"] as Boolean }
+                                .thenBy { (it["name"] as String).lowercase() }
+                        ) ?: emptyList()
+                        result.success(bonded)
+                    } catch (e: SecurityException) {
+                        result.error("BT_PERMISSION_DENIED", e.message ?: "Bluetooth permission denied.", null)
+                    } catch (e: Exception) {
+                        result.error("BT_ERROR", e.message ?: "Failed to list paired Bluetooth devices.", null)
+                    }
+                }
+                "printBytes" -> {
+                    val mac = call.argument<String>("mac")?.trim() ?: ""
+                    val name = call.argument<String>("name")?.trim() ?: ""
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.error("BT_INVALID_DATA", "No print bytes supplied.", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!hasBluetoothConnectPermission()) {
+                        result.error("BT_PERMISSION_DENIED", "Bluetooth permission not granted.", null)
+                        return@setMethodCallHandler
+                    }
+                    val adapter = getBluetoothAdapter()
+                    if (adapter == null) {
+                        result.error("BT_UNAVAILABLE", "This device does not support Bluetooth.", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!adapter.isEnabled) {
+                        result.error("BT_DISABLED", "Bluetooth is turned OFF. Please enable Bluetooth.", null)
+                        return@setMethodCallHandler
+                    }
+                    btPrintExecutor.execute {
+                        try {
+                            sendBytesOverBluetoothSpp(adapter, mac, name, bytes)
+                            runOnUiThread { result.success(true) }
+                        } catch (e: Exception) {
+                            val msg = e.message ?: "Bluetooth print failed."
+                            runOnUiThread { result.error("BT_PRINT_ERROR", msg, null) }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? {
+        val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        return manager?.adapter
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun sendBytesOverBluetoothSpp(
+        adapter: BluetoothAdapter,
+        mac: String,
+        name: String,
+        bytes: ByteArray
+    ) {
+        val device: BluetoothDevice = when {
+            mac.isNotEmpty() && BluetoothAdapter.checkBluetoothAddress(mac.uppercase()) -> {
+                adapter.getRemoteDevice(mac.uppercase())
+            }
+            name.isNotEmpty() -> {
+                adapter.bondedDevices?.firstOrNull {
+                    (it.name ?: "").equals(name, ignoreCase = true)
+                } ?: adapter.bondedDevices?.firstOrNull {
+                    (it.name ?: "").contains(name, ignoreCase = true)
+                } ?: throw IOException("Paired Bluetooth printer '$name' not found. Please pair it in Android Bluetooth Settings.")
+            }
+            else -> throw IOException("No Bluetooth printer MAC address or name configured.")
+        }
+
+        try {
+            if (adapter.isDiscovering) {
+                adapter.cancelDiscovery()
+            }
+        } catch (_: Exception) {}
+
+        var socket: BluetoothSocket? = null
+        try {
+            socket = connectBluetoothPrinterSocket(device)
+            val out = socket.outputStream
+            val chunkSize = 512
+            var offset = 0
+            while (offset < bytes.size) {
+                val len = minOf(chunkSize, bytes.size - offset)
+                out.write(bytes, offset, len)
+                out.flush()
+                offset += len
+                if (offset < bytes.size) {
+                    Thread.sleep(15)
+                }
+            }
+            // Give the printer's Bluetooth buffer time to drain the final cut command before closing.
+            Thread.sleep(250)
+        } finally {
+            try { socket?.outputStream?.flush() } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun connectBluetoothPrinterSocket(device: BluetoothDevice): BluetoothSocket {
+        // 1. Standard secure SPP RFCOMM socket
+        try {
+            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            s.connect()
+            return s
+        } catch (_: Exception) {}
+
+        // 2. Insecure SPP RFCOMM socket (widely used by 58mm/80mm thermal printers)
+        try {
+            val s = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+            s.connect()
+            return s
+        } catch (_: Exception) {}
+
+        // 3. Channel 1 RFCOMM fallback for printers with non-standard SDP records
+        try {
+            val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            val s = method.invoke(device, 1) as BluetoothSocket
+            s.connect()
+            return s
+        } catch (e: Exception) {
+            throw IOException(
+                "Could not connect to Bluetooth printer '${device.name ?: device.address}'. Ensure it is powered ON, paired, and within range."
+            )
+        }
     }
 
     override fun onDestroy() {
+        try { btPrintExecutor.shutdownNow() } catch (_: Exception) {}
         synchronized(alertLock) {
             alarmSessionGen += 1
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager

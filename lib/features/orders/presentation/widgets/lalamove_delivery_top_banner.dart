@@ -111,9 +111,9 @@ class LalamoveDeliveryText {
       }
     }
 
-    final dEn = driver.isNotEmpty ? driver : 'Lalamove Driver';
-    final dMy = driver.isNotEmpty ? driver : 'Lalamove Driver';
-    final dTh = driver.isNotEmpty ? driver : 'คนขับ Lalamove';
+    final dEn = driver.isNotEmpty ? driver : 'Delivery Driver';
+    final dMy = driver.isNotEmpty ? driver : 'Delivery Driver';
+    final dTh = driver.isNotEmpty ? driver : 'คนขับจัดส่ง';
 
     switch (step) {
       case 'DRIVER_ACCEPTED':
@@ -152,7 +152,7 @@ class LalamoveDeliveryText {
         }
         return LocalizedDeliveryCopy(
           title: 'Finding New Driver • $ref',
-          body: 'Previous driver cancelled. Lalamove is finding a new driver...',
+          body: 'Previous driver cancelled. Finding a new driver...',
           actionLabel: actionLabel,
         );
 
@@ -240,19 +240,19 @@ class LalamoveDeliveryText {
         if (lang == 'my') {
           return LocalizedDeliveryCopy(
             title: 'ပို့ဆောင်မှု အခြေအနေ • $ref',
-            body: 'Lalamove ပို့ဆောင်မှု အခြေအနေ အသစ်ရှိပါသည်။',
+            body: 'ပို့ဆောင်မှု အခြေအနေ အသစ်ရှိပါသည်။',
             actionLabel: actionLabel,
           );
         } else if (lang == 'th') {
           return LocalizedDeliveryCopy(
             title: 'อัปเดตการจัดส่ง • $ref',
-            body: 'มีอัปเดตสถานะคนขับ Lalamove สำหรับออเดอร์ของคุณ',
+            body: 'มีอัปเดตสถานะคนขับสำหรับออเดอร์ของคุณ',
             actionLabel: actionLabel,
           );
         }
         return LocalizedDeliveryCopy(
           title: 'Delivery Update • $ref',
-          body: 'New Lalamove delivery status update for your order.',
+          body: 'New delivery status update for your order.',
           actionLabel: actionLabel,
         );
     }
@@ -881,7 +881,7 @@ class _LalamoveBannerCard extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 5),
                                   Text(
-                                    'Lalamove',
+                                    'Delivery',
                                     style: GoogleFonts.poppins(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w700,

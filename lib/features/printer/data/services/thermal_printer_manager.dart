@@ -1,11 +1,24 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../models/printer_config_model.dart';
 import 'printer_storage_service.dart';
 import '../../presentation/widgets/thermal_slip_painter.dart';
 import '../../../orders/data/models/order_model.dart';
+
+class PairedBluetoothDevice {
+  final String name;
+  final String mac;
+  final bool isPrinter;
+
+  const PairedBluetoothDevice({
+    required this.name,
+    required this.mac,
+    this.isPrinter = false,
+  });
+}
 
 class PrintDispatchReport {
   final int totalPrinters;
@@ -25,6 +38,9 @@ class PrintDispatchReport {
 }
 
 class ThermalPrinterManager {
+  static const MethodChannel _btChannel =
+      MethodChannel('com.mytogether/bluetooth_printer');
+
   static ThermalPrinterManager? _instance;
   final PrinterStorageService _storage = PrinterStorageService.instance;
   final Set<String> _printedOrderTriggers = {};
@@ -34,6 +50,60 @@ class ThermalPrinterManager {
   static ThermalPrinterManager get instance {
     _instance ??= ThermalPrinterManager._();
     return _instance!;
+  }
+
+  /// Requests Android 12+ Bluetooth Connect/Scan permissions when needed.
+  Future<bool> ensureBluetoothPermissions() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return false;
+    }
+    try {
+      final connectStatus = await Permission.bluetoothConnect.status;
+      if (!connectStatus.isGranted) {
+        final requested = await Permission.bluetoothConnect.request();
+        if (!requested.isGranted) {
+          return false;
+        }
+      }
+      final scanStatus = await Permission.bluetoothScan.status;
+      if (!scanStatus.isGranted) {
+        await Permission.bluetoothScan.request();
+      }
+      return true;
+    } catch (_) {
+      // Pre-Android 12 devices do not require runtime BLUETOOTH_CONNECT.
+      return true;
+    }
+  }
+
+  /// Returns paired (bonded) Bluetooth devices from Android OS Settings.
+  Future<List<PairedBluetoothDevice>> getPairedBluetoothPrinters() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      throw Exception(
+        'Classic Bluetooth SPP printing is supported on Android devices. On iOS, please use Wi-Fi / LAN (Port 9100).',
+      );
+    }
+    final granted = await ensureBluetoothPermissions();
+    if (!granted) {
+      throw Exception(
+        'Bluetooth permission denied. Please allow Nearby Devices / Bluetooth permission in Android Settings.',
+      );
+    }
+    try {
+      final raw = await _btChannel.invokeMethod<List<Object?>>('getBondedDevices');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map>()
+          .map((m) => PairedBluetoothDevice(
+                name: (m['name'] ?? 'Bluetooth Device').toString(),
+                mac: (m['mac'] ?? '').toString(),
+                isPrinter: m['isPrinter'] == true,
+              ))
+          .where((d) => d.mac.isNotEmpty)
+          .toList();
+    } on PlatformException catch (e) {
+      throw Exception(e.message ?? 'Could not read paired Bluetooth devices.');
+    }
   }
 
   /// Handles state-based auto-print (e.g. on Payment Success vs on Cooking Started).
@@ -243,21 +313,39 @@ class ThermalPrinterManager {
     }
   }
 
-  /// Direct raw TCP socket transmission to thermal printer IP port 9100
+  /// Direct raw TCP socket transmission to thermal printer IP port 9100 (Wi-Fi / LAN)
   Future<void> _sendToNetworkPrinter(PrinterConfigModel config, Uint8List bytes) async {
+    final host = config.ipAddress.trim();
+    if (host.isEmpty) {
+      throw Exception('Printer IP address is empty.');
+    }
+    final port = (config.port > 0 && config.port <= 65535) ? config.port : 9100;
+
     Socket? socket;
     try {
       socket = await Socket.connect(
-        config.ipAddress.trim(),
-        config.port,
-        timeout: const Duration(seconds: 4),
+        host,
+        port,
+        timeout: const Duration(seconds: 5),
       );
-      socket.add(bytes);
-      await socket.flush();
+      socket.setOption(SocketOption.tcpNoDelay, true);
+
+      // Write in 4 KB chunks with flush so budget Wi-Fi thermal printers never drop raster/cut bytes.
+      const chunkSize = 4096;
+      for (int offset = 0; offset < bytes.length; offset += chunkSize) {
+        final end = (offset + chunkSize > bytes.length)
+            ? bytes.length
+            : offset + chunkSize;
+        socket.add(bytes.sublist(offset, end));
+        await socket.flush();
+      }
+      // Graceful TCP FIN close so the printer finishes reading the trailing paper-cut command.
+      await socket.close();
+      socket = null;
     } on SocketException catch (e) {
-      throw Exception('Network unreachable (${config.ipAddress}:${config.port}): ${e.message}');
+      throw Exception('Network unreachable ($host:$port): ${e.message}');
     } on TimeoutException {
-      throw Exception('Connection timed out (${config.ipAddress}:${config.port}). Check Wi-Fi connection.');
+      throw Exception('Connection timed out ($host:$port). Check Wi-Fi connection.');
     } finally {
       try {
         socket?.destroy();
@@ -265,22 +353,37 @@ class ThermalPrinterManager {
     }
   }
 
-  /// Bluetooth socket dispatcher with safety check
+  /// Real Android Bluetooth Classic SPP (RFCOMM) thermal printer dispatcher
   Future<void> _sendToBluetoothPrinter(PrinterConfigModel config, Uint8List bytes) async {
-    final mac = config.bluetoothMac?.trim() ?? '';
-    if (mac.isEmpty && (config.bluetoothName == null || config.bluetoothName!.isEmpty)) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       throw Exception(
-        'Bluetooth printer not paired. Please pair "${config.name}" in device Bluetooth settings.',
+        'Classic Bluetooth thermal printing is only supported on Android. Please use a Wi-Fi / LAN (Port 9100) printer on this platform.',
+      );
+    }
+
+    final mac = config.bluetoothMac?.trim() ?? '';
+    final btName = config.bluetoothName?.trim() ?? '';
+    if (mac.isEmpty && btName.isEmpty) {
+      throw Exception(
+        'Bluetooth printer not selected. Tap "Select Paired Bluetooth Printer" to choose your paired printer.',
+      );
+    }
+
+    final granted = await ensureBluetoothPermissions();
+    if (!granted) {
+      throw Exception(
+        'Bluetooth permission denied. Please allow Nearby Devices / Bluetooth in Android Settings.',
       );
     }
 
     try {
-      await Future.delayed(const Duration(milliseconds: 300));
-      debugPrint('Printed ${bytes.length} bytes to Bluetooth printer ${config.name} ($mac)');
-    } catch (e) {
-      throw Exception(
-        'Bluetooth device limit/busy error on "${config.name}". Suggest using Wi-Fi LAN for multi-printer setups.',
-      );
+      await _btChannel.invokeMethod<bool>('printBytes', {
+        'mac': mac,
+        'name': btName,
+        'bytes': bytes,
+      });
+    } on PlatformException catch (e) {
+      throw Exception(e.message ?? 'Bluetooth print failed on "${config.name}".');
     }
   }
 
